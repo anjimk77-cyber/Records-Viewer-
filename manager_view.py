@@ -2670,7 +2670,7 @@ if _nav == '🧾 Last Feed Purchased Report — Running List':
                     return _val
         return ""
 
-    df_lfp_src = load_data()
+    df_lfp_src = load_data(include_deleted=True)
     _lfp_required = {"Customer", "Farm Name with Code", "Pond Number", "Date",
                      "Harvest Type", "Harvest Type 2"}
     if len(df_lfp_src) > 0 and _lfp_required.issubset(df_lfp_src.columns):
