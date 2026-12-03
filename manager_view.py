@@ -630,6 +630,7 @@ _NAV_LABELS = {
     '🌾 Harvest List': "Harvest List",
     '📅 Running Farms — Period Wise': "Running Farms (Period)",
     '🎯 Selected DOC Range — Running Farms': "Selected DOC Range",
+    '📆 Event Calendar': "Event Calendar",
 }
 _NAV_GROUPS = [
     ("Overview", [_NAV_MAIN]),
@@ -641,6 +642,7 @@ _NAV_GROUPS = [
         '🌾 Harvest List',
         '📅 Running Farms — Period Wise',
         '🎯 Selected DOC Range — Running Farms',
+        '📆 Event Calendar',
     ]),
     ("Feed Management", [
         '📊 Feed Usage vs Density Limit — Zone & Species Wise',
@@ -3539,6 +3541,453 @@ if _nav == '🎯 Selected DOC Range — Running Farms':
                     )
     else:
         st.info("No records available yet to build the DOC range list.")
+
+
+if _nav == '📆 Event Calendar':
+    # =========================================================================
+    # EVENT CALENDAR — STARTS & HARVESTS (NEW SECTION).
+    #
+    # Month calendar where every day shows the special events that happened:
+    #   🟦 Started   – a pond's crop cycle started (Started Date = row Date - DOC)
+    #   🔁 Restock   – a pond started a NEW cycle after an earlier Full H
+    #   🟨 Partial H – a partial harvest
+    #   🟩 Full H    – a full harvest (closes the cycle)
+    # Each day cell shows badge counts (e.g. 🟦2 🟨1 🟩3) and that day's harvest KG.
+    # Pick a day below the calendar to see the details grouped by event type:
+    #   Started / Restock : Customer, Farm, Pond, Species, Stocking Density
+    #   Partial H         : Customer, Farm, Pond, KG, ABW, Estimated Value
+    #   Full H            : the same + Cycle length (days) + total harvested KG of the cycle
+    #
+    # Rules reused from the other sections of this file: cycles are cut at every
+    # Full H (ordered by Timestamp, "Soon to be" rows ignored); both harvest slots
+    # are read and de-duplicated; harvest slots removed through the recycle bin
+    # (Harvest Status / Harvest Status 2 = 'H') are left out; a combined multi-pond
+    # KG such as "2000 (2)" counts as this pond's share; price per KG = 1500 + 20
+    # for every 1 g of ABW above 10. Entirely read-only — nothing is written to
+    # any Google Sheet.
+    # =========================================================================
+    import calendar
+
+    EC_ICONS = {"Started": "🟦", "Restock": "🔁", "Partial H": "🟨", "Full H": "🟩"}
+    EC_ORDER = ["Started", "Restock", "Partial H", "Full H"]
+    EC_BASE_PRICE = 1500
+    EC_PRICE_PER_GRAM = 20
+    EC_BASE_ABW = 10
+
+    # Cached sheet read (2 minutes) — picking a day / month does not re-read the Sheet.
+    @st.cache_data(ttl=120, show_spinner=False)
+    def _ec_cached_load(include_deleted):
+        return load_data(include_deleted=include_deleted)
+
+    def _ec_ts(v):
+        s = str(v).strip()
+        if not s or s.lower() == "nan":
+            return pd.NaT
+        t = pd.to_datetime(s, errors="coerce")
+        return t.normalize() if pd.notna(t) else pd.NaT
+
+    def _ec_parse_kg(raw):
+        """Plain number, or '2000 (2)' -> this pond's share (1000). Else NaN."""
+        s = str(raw).strip()
+        if not s:
+            return float("nan")
+        m = re.match(r"^([\d,]+(?:\.\d+)?)\s*\(\s*(\d+)\s*\)\s*$", s)
+        if m:
+            total = pd.to_numeric(m.group(1).replace(",", ""), errors="coerce")
+            count = pd.to_numeric(m.group(2), errors="coerce")
+            if pd.notna(total) and pd.notna(count) and count > 0:
+                return total / count
+            return float("nan")
+        return pd.to_numeric(s.replace(",", ""), errors="coerce")
+
+    def _ec_parse_abw(raw):
+        """Plain number, or a range like '9-11' -> midpoint. Else NaN."""
+        s = str(raw).strip()
+        if not s:
+            return float("nan")
+        m = re.match(r"^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$", s)
+        if m:
+            lo = pd.to_numeric(m.group(1), errors="coerce")
+            hi = pd.to_numeric(m.group(2), errors="coerce")
+            return (lo + hi) / 2 if pd.notna(lo) and pd.notna(hi) else float("nan")
+        return pd.to_numeric(s, errors="coerce")
+
+    def _ec_value(kg, abw_raw):
+        abw = _ec_parse_abw(abw_raw)
+        if pd.isna(kg) or pd.isna(abw):
+            return float("nan")
+        return max(EC_BASE_PRICE + EC_PRICE_PER_GRAM * (abw - EC_BASE_ABW), 0) * kg
+
+    def _ec_cycles(g):
+        """All crop cycles of one pond (rows already ordered by Timestamp):
+        list of dicts {start, end (None = still running), density, species}."""
+        cycles = []
+        start, density, species = pd.NaT, float("nan"), ""
+        for _, r in g.iterrows():
+            if str(r.get("Cycle Type", "")).strip() == "Soon to be":
+                continue
+            row_date = pd.to_datetime(r.get("Date"), errors="coerce")
+            if pd.isna(start) and pd.notna(row_date):
+                try:
+                    start = (row_date - pd.Timedelta(days=int(float(r.get("DOC"))))).normalize()
+                except (TypeError, ValueError):
+                    pass
+            d = pd.to_numeric(r.get("Density", ""), errors="coerce")
+            if pd.notna(d):
+                density = d
+            sp = str(r.get("Species Culture", "")).strip()
+            if sp:
+                species = sp
+            t1 = str(r.get("Harvest Type", "")).strip().lower()
+            t2 = str(r.get("Harvest Type 2", "")).strip().lower()
+            if "full" in t1 or "full" in t2:
+                hd_raw = (str(r.get("Harvest Date 2", "")).strip() if "full" in t2
+                          else str(r.get("Harvest Date", "")).strip())
+                end = pd.to_datetime(hd_raw, errors="coerce")
+                if pd.isna(end):
+                    end = row_date
+                if pd.notna(start):
+                    cycles.append({
+                        "start": start,
+                        "end": end.normalize() if pd.notna(end) else start,
+                        "density": density, "species": species,
+                    })
+                start, density, species = pd.NaT, float("nan"), ""
+        if pd.notna(start):
+            cycles.append({"start": start, "end": None, "density": density, "species": species})
+        return cycles
+
+    def _ec_build_events(df):
+        """One row per event (Started / Restock / Partial H / Full H).
+        Returns (events DataFrame, number of ponds that could not be dated)."""
+        keys = ["Customer", "Farm Name with Code", "Pond Number"]
+        events = []
+        undated = 0
+
+        for (cust, farm, pond), grp in df.groupby(keys, sort=False):
+            g = grp.sort_values("Timestamp", kind="mergesort")
+            cycles = _ec_cycles(g)
+            if not cycles and (g["Cycle Type"].astype(str).str.strip() != "Soon to be").any():
+                undated += 1
+
+            # ---- harvest events (both slots, de-duplicated)
+            pond_events, seen = [], set()
+            for _, r in g.iterrows():
+                row_day = _ec_ts(r.get("Date", ""))
+                for sfx, status_col in (("", "Harvest Status"), (" 2", "Harvest Status 2")):
+                    if str(r.get(status_col, "")).strip().upper() == "H":
+                        continue                      # removed via recycle bin
+                    h_type = str(r.get(f"Harvest Type{sfx}", "")).strip()
+                    if not h_type:
+                        continue
+                    h_day = _ec_ts(r.get(f"Harvest Date{sfx}", ""))
+                    if pd.isna(h_day):
+                        h_day = row_day
+                    if pd.isna(h_day):
+                        continue
+                    kg_raw = str(r.get(f"Harvest KG{sfx}", "")).strip()
+                    abw_raw = str(r.get(f"Harvest ABW{sfx}", "")).strip()
+                    dkey = (h_day, h_type.lower(), kg_raw, abw_raw)
+                    if dkey in seen:
+                        continue
+                    seen.add(dkey)
+                    sub_day = _ec_ts(r.get("Harvest Submitted Date", ""))
+                    kg = _ec_parse_kg(kg_raw)
+                    pond_events.append({
+                        "Type": "Full H" if "full" in h_type.lower() else "Partial H",
+                        "HDate": h_day,
+                        "SubDate": sub_day if pd.notna(sub_day) else h_day,
+                        "KG": kg, "KGRaw": kg_raw, "ABW": abw_raw,
+                        "Value": _ec_value(kg, abw_raw),
+                        "Species": str(r.get("Species Culture", "")).strip(),
+                    })
+
+            # ---- link each harvest to its crop cycle
+            for e in pond_events:
+                e["Cycle"] = None
+                for i, c in enumerate(cycles):
+                    if c["start"] <= e["HDate"] and (c["end"] is None or e["HDate"] <= c["end"]):
+                        e["Cycle"] = i
+                        break
+            cycle_kg, cycle_hist = {}, {}
+            for e in sorted(pond_events, key=lambda x: x["HDate"]):
+                if e["Cycle"] is None:
+                    continue
+                if pd.notna(e["KG"]):
+                    cycle_kg[e["Cycle"]] = cycle_kg.get(e["Cycle"], 0.0) + e["KG"]
+                kg_txt = f" ({e['KG']:,.0f} KG)" if pd.notna(e["KG"]) else ""
+                cycle_hist.setdefault(e["Cycle"], []).append(f"{e['Type']} {e['HDate']:%Y-%m-%d}{kg_txt}")
+
+            for e in pond_events:
+                ci = e["Cycle"]
+                cycle_days, cycle_total, history = None, None, ""
+                if ci is not None:
+                    c = cycles[ci]
+                    history = " → ".join([f"Started {c['start']:%Y-%m-%d}"] + cycle_hist.get(ci, []))
+                    if e["Type"] == "Full H":
+                        cycle_days = (e["HDate"] - c["start"]).days
+                        cycle_total = cycle_kg.get(ci, 0.0)
+                events.append({
+                    "Customer": cust, "Farm Name with Code": farm, "Pond Number": pond,
+                    "Type": e["Type"], "HDate": e["HDate"], "SubDate": e["SubDate"],
+                    "Species": e["Species"], "Density": float("nan"),
+                    "KG": e["KG"], "KGRaw": e["KGRaw"], "ABW": e["ABW"], "Value": e["Value"],
+                    "CycleDays": cycle_days, "CycleKG": cycle_total, "History": history,
+                    "EmptyDays": None,
+                })
+
+            # ---- start / restock events
+            for i, c in enumerate(cycles):
+                restock = i > 0
+                empty = None
+                if restock and cycles[i - 1]["end"] is not None:
+                    empty = (c["start"] - cycles[i - 1]["end"]).days
+                events.append({
+                    "Customer": cust, "Farm Name with Code": farm, "Pond Number": pond,
+                    "Type": "Restock" if restock else "Started",
+                    "HDate": c["start"], "SubDate": c["start"],
+                    "Species": c["species"], "Density": c["density"],
+                    "KG": float("nan"), "KGRaw": "", "ABW": "", "Value": float("nan"),
+                    "CycleDays": None, "CycleKG": None, "History": "", "EmptyDays": empty,
+                })
+
+        cols = ["Customer", "Farm Name with Code", "Pond Number", "Type", "HDate", "SubDate", "Species",
+                "Density", "KG", "KGRaw", "ABW", "Value", "CycleDays", "CycleKG", "History", "EmptyDays"]
+        ev = pd.DataFrame(events, columns=cols)
+        if len(ev):
+            ev["HDate"] = pd.to_datetime(ev["HDate"])
+            ev["SubDate"] = pd.to_datetime(ev["SubDate"])
+        return ev, undated
+
+    def _ec_grid_html(year, month, month_df, today):
+        by_day = {d: g for d, g in month_df.groupby(month_df["Day"].dt.day)}
+        kg_by_day = {
+            d: g.loc[g["Type"].isin(["Partial H", "Full H"]), "KG"].sum() for d, g in by_day.items()
+        }
+        max_kg = max(kg_by_day.values(), default=0)
+
+        cell_base = ("border:1px solid #D6EBDD;vertical-align:top;height:92px;padding:4px 6px;"
+                     "color:#0F2A1C;font-size:0.8rem;")
+        head = "".join(
+            f"<th style='border:1px solid #D6EBDD;background:#ECF7F0;color:#0F2A1C;padding:4px;"
+            f"font-size:0.75rem;'>{d}</th>"
+            for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        )
+        rows = ""
+        for week in calendar.Calendar(firstweekday=0).monthdayscalendar(year, month):
+            tds = ""
+            for d in week:
+                if d == 0:
+                    tds += f"<td style='{cell_base}background:#f6f6f6;'></td>"
+                    continue
+                g = by_day.get(d)
+                bg, extra = "#ffffff", ""
+                if date(year, month, d) == today:
+                    extra = "outline:2px solid #16A34A;outline-offset:-2px;"
+                inner = f"<div style='font-weight:700;font-size:0.85rem;'>{d}</div>"
+                if g is not None:
+                    counts = g["Type"].value_counts()
+                    badges = " ".join(f"{EC_ICONS[t]}{int(counts[t])}" for t in EC_ORDER if t in counts)
+                    inner += f"<div style='font-size:0.85rem;margin-top:2px;line-height:1.5;'>{badges}</div>"
+                    kg = kg_by_day.get(d, 0)
+                    if kg > 0:
+                        alpha = 0.08 + 0.32 * (kg / max_kg if max_kg else 0)
+                        bg = f"rgba(22,163,74,{alpha:.2f})"
+                        inner += f"<div style='font-size:0.75rem;font-weight:700;margin-top:2px;'>{kg:,.0f} KG</div>"
+                    else:
+                        bg = "#f0f6ff"
+                tds += f"<td style='{cell_base}background:{bg};{extra}'>{inner}</td>"
+            rows += f"<tr>{tds}</tr>"
+        return (
+            "<div style='overflow-x:auto;width:100%;'>"
+            "<table style='width:100%;table-layout:fixed;border-collapse:collapse;min-width:640px;'>"
+            f"<thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>"
+        )
+
+    def _ec_fmt(v, decimals=0):
+        return "" if pd.isna(v) else f"{v:,.{decimals}f}"
+
+    def _ec_show_day(day_df, day):
+        counts = day_df["Type"].value_counts()
+        kg_total = day_df.loc[day_df["Type"].isin(["Partial H", "Full H"]), "KG"].sum()
+        parts = [f"{EC_ICONS[t]} {int(counts[t])} {t}" for t in EC_ORDER if t in counts]
+        st.markdown(f"**{day:%A, %Y-%m-%d}** — " + " · ".join(parts) + f" · **{kg_total:,.2f} KG harvested**")
+
+        base = {"Zone": "Zone", "Customer": "Customer Name", "Farm Name with Code": "Farm Name with Code",
+                "Pond Number": "Pond No", "Species": "Species"}
+        order_cols = ["Zone", "Customer", "Farm Name with Code", "Pond Number"]
+
+        sub = day_df[day_df["Type"] == "Started"].sort_values(order_cols)
+        if len(sub):
+            st.markdown(f"##### {EC_ICONS['Started']} Pond started ({len(sub)})")
+            out = sub[list(base)].rename(columns=base)
+            out["Stocking Density"] = sub["Density"].map(_ec_fmt)
+            st.dataframe(out, use_container_width=True, hide_index=True)
+
+        sub = day_df[day_df["Type"] == "Restock"].sort_values(order_cols)
+        if len(sub):
+            st.markdown(f"##### {EC_ICONS['Restock']} Restocked after Full H ({len(sub)})")
+            out = sub[list(base)].rename(columns=base)
+            out["Stocking Density"] = sub["Density"].map(_ec_fmt)
+            out["Days Empty Since Last Full H"] = sub["EmptyDays"].map(_ec_fmt)
+            st.dataframe(out, use_container_width=True, hide_index=True)
+
+        sub = day_df[day_df["Type"] == "Partial H"].sort_values(order_cols)
+        if len(sub):
+            st.markdown(f"##### {EC_ICONS['Partial H']} Partial H ({len(sub)})")
+            out = sub[list(base)].rename(columns=base)
+            out["Harvest KG"] = sub["KG"].map(lambda v: _ec_fmt(v, 2))
+            out["ABW"] = sub["ABW"].replace("", "-")
+            out["Estimated Harvest Value"] = sub["Value"].map(lambda v: _ec_fmt(v, 2))
+            out["Cycle History"] = sub["History"]
+            st.dataframe(out, use_container_width=True, hide_index=True)
+
+        sub = day_df[day_df["Type"] == "Full H"].sort_values(order_cols)
+        if len(sub):
+            st.markdown(f"##### {EC_ICONS['Full H']} Full H ({len(sub)})")
+            out = sub[list(base)].rename(columns=base)
+            out["Harvest KG"] = sub["KG"].map(lambda v: _ec_fmt(v, 2))
+            out["ABW"] = sub["ABW"].replace("", "-")
+            out["Estimated Harvest Value"] = sub["Value"].map(lambda v: _ec_fmt(v, 2))
+            out["Cycle Length (days)"] = sub["CycleDays"].map(_ec_fmt)
+            out["Cycle Total KG"] = sub["CycleKG"].map(lambda v: _ec_fmt(v, 2))
+            out["Cycle History"] = sub["History"]
+            st.dataframe(out, use_container_width=True, hide_index=True)
+
+    def _ec_render():
+        st.markdown("---")
+        st.markdown("#### 📆 Event Calendar — Starts & Harvests")
+
+        top1, top2 = st.columns([1, 3])
+        with top1:
+            if st.button("🔄 Refresh data", key="ec_refresh_btn"):
+                _ec_cached_load.clear()
+        with top2:
+            include_deleted = st.checkbox(
+                "Include records marked Deleted in the data-entry app (same basis as Pond Layout / Pond Timeline)",
+                value=True, key="ec_include_deleted",
+            )
+
+        with st.spinner("Loading events..."):
+            df = _ec_cached_load(include_deleted)
+
+        required = {"Customer", "Farm Name with Code", "Pond Number", "Date", "DOC", "Density", "Species Culture",
+                    "Cycle Type", "Timestamp", "Harvest Type", "Harvest Type 2", "Harvest Date", "Harvest Date 2"}
+        if len(df) == 0 or not required.issubset(df.columns):
+            st.info("No records available yet to build the event calendar.")
+            return
+
+        ev, undated = _ec_build_events(df)
+        if len(ev) == 0:
+            st.info("No start or harvest events found yet.")
+            return
+
+        zone_lookup = customer_df[["Customer Name", "Farm Name with Code", "Zone"]].drop_duplicates(
+            subset=["Customer Name", "Farm Name with Code"]
+        ).rename(columns={"Customer Name": "Customer"})
+        ev = ev.merge(zone_lookup, on=["Customer", "Farm Name with Code"], how="left")
+        ev["Zone"] = ev["Zone"].fillna("").astype(str).str.strip()
+        ev.loc[ev["Zone"].str.lower() == "nan", "Zone"] = ""
+        ev["Zone"] = ev["Zone"].replace("", "No Zone")
+
+        # ---- filters
+        f1, f2, f3, f4 = st.columns([1.2, 1.4, 1.4, 1.6])
+        with f1:
+            basis = st.selectbox("Place harvests on", ["Harvest Date", "Harvest Submitted Date"],
+                                 index=0, key="ec_basis")
+        zones = sorted(ev["Zone"].unique().tolist())
+        with f2:
+            sel_zones = st.multiselect("Zone(s)", zones, default=zones, key="ec_zones")
+        species = sorted([s for s in ev["Species"].astype(str).str.strip().unique() if s])
+        with f3:
+            sel_species = st.multiselect("Species", species, default=species, key="ec_species")
+        with f4:
+            sel_types = st.multiselect("Events", EC_ORDER, default=EC_ORDER, key="ec_types",
+                                       format_func=lambda t: f"{EC_ICONS[t]} {t}")
+
+        sp_clean = ev["Species"].astype(str).str.strip()
+        ev = ev[
+            ev["Zone"].isin(sel_zones)
+            & (sp_clean.isin(sel_species) | (sp_clean == ""))
+            & ev["Type"].isin(sel_types)
+        ].copy()
+        if len(ev) == 0:
+            st.info("No events match the selected filters.")
+            return
+        ev["Day"] = ev["SubDate"] if basis == "Harvest Submitted Date" else ev["HDate"]
+        ev["Day"] = pd.to_datetime(ev["Day"]).dt.normalize()
+
+        # ---- month picker
+        today = date.today()
+        years = sorted(set(ev["Day"].dt.year.tolist()) | {today.year})
+        m1, m2 = st.columns(2)
+        with m1:
+            year = st.selectbox("Year", years, index=years.index(today.year), key="ec_year")
+        with m2:
+            month = st.selectbox("Month", list(range(1, 13)), index=today.month - 1,
+                                 format_func=lambda m: calendar.month_name[m], key="ec_month")
+
+        month_df = ev[(ev["Day"].dt.year == year) & (ev["Day"].dt.month == month)]
+
+        # ---- month summary
+        n = month_df["Type"].value_counts()
+        started = int(n.get("Started", 0))
+        restock = int(n.get("Restock", 0))
+        partial = int(n.get("Partial H", 0))
+        full = int(n.get("Full H", 0))
+        kg_month = month_df.loc[month_df["Type"].isin(["Partial H", "Full H"]), "KG"].sum()
+        mc = st.columns(6)
+        mc[0].metric("🟦 Ponds started", started)
+        mc[1].metric("🔁 Restocked", restock)
+        mc[2].metric("🟨 Partial H", partial)
+        mc[3].metric("🟩 Full H", full)
+        mc[4].metric("Harvested KG", f"{kg_month:,.0f}")
+        mc[5].metric("Net running ponds", f"{started + restock - full:+d}")
+
+        # ---- calendar grid
+        st.markdown(f"**{calendar.month_name[month]} {year}**")
+        st.markdown(_ec_grid_html(year, month, month_df, today), unsafe_allow_html=True)
+        st.caption(
+            "🟦 started · 🔁 restocked after a Full H · 🟨 Partial H · 🟩 Full H. Green shading = harvest KG that day "
+            "(darker = heavier); light blue = only starts. Today has a green outline. Pick a day below for details."
+        )
+
+        if len(month_df) == 0:
+            st.info(f"No events in {calendar.month_name[month]} {year} for the selected filters.")
+        else:
+            # ---- day detail
+            day_counts = month_df.groupby("Day")["Type"].apply(
+                lambda s: " ".join(f"{EC_ICONS[t]}{int((s == t).sum())}" for t in EC_ORDER if (s == t).any())
+            )
+            days = sorted(day_counts.index.tolist())
+            labels = {d: f"{d:%Y-%m-%d (%a)}   {day_counts[d]}" for d in days}
+            today_ts = pd.Timestamp(today)
+            default_idx = days.index(today_ts) if today_ts in days else len(days) - 1
+            picked = st.selectbox("Select a day to see its events", days, index=default_idx,
+                                  format_func=lambda d: labels[d], key=f"ec_day_{year}_{month}")
+            _ec_show_day(month_df[month_df["Day"] == picked], picked)
+
+            out = month_df.sort_values(["Day", "Type", "Zone", "Customer", "Farm Name with Code", "Pond Number"])
+            csv = out[["Day", "Type", "Zone", "Customer", "Farm Name with Code", "Pond Number", "Species",
+                       "Density", "KG", "ABW", "Value", "CycleDays", "CycleKG", "History"]].assign(
+                Day=lambda d: d["Day"].dt.strftime("%Y-%m-%d")
+            ).to_csv(index=False).encode("utf-8-sig")
+            st.download_button(
+                "⬇️ Download this month's events (CSV)", csv,
+                file_name=f"event_calendar_{year}_{month:02d}.csv", mime="text/csv", key="ec_dl_csv",
+            )
+
+        notes = [
+            "Started Date = saved row Date minus DOC; a Full H closes the cycle and any later start on that pond is a "
+            "restock. A combined multi-pond harvest like \"2000 (2)\" is shown as this pond's share. Estimated value "
+            "uses 1500 + 20 per 1 g of ABW above 10. Harvests removed with the recycle bin in All Harvest Details are "
+            "not shown. Any harvest type other than Full is counted as Partial H."
+        ]
+        if undated:
+            notes.append(f"{undated} pond(s) have no valid DOC/Date, so their start could not be dated.")
+        st.caption(" ".join(notes))
+
+    _ec_render()
 
 
 if _nav != _NAV_MAIN:
