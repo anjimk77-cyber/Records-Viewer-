@@ -2632,23 +2632,36 @@ if _nav == '📑 Feed Limit Report — Zone & Species Wise':
 
 if _nav == '🧾 Last Feed Purchased Report — Running List':
     # =========================================================================
-    # LAST FEED PURCHASED REPORT — RUNNING LIST (NEW SECTION).
+    # LAST FEED PURCHASED REPORT — RUNNING LIST.
     #
     # One row per RUNNING farm (a farm that does NOT yet have every pond at
-    # Full H — same definition as the Running List), grouped by Zone with a
-    # yellow zone header row, laid out like the printed report:
-    #   Customer Name | Farm Name with Code | Last Feed Purchase Date |
+    # Full H — same definition as the Running List), grouped by Zone. Each
+    # zone starts with a yellow zone row (Chilaw first), then:
+    #   Area | Customer Name | Farm Name with Code | Last Feed Purchase Date |
     #   Due date | Last Order
+    #
+    # "No Zone" and "Batticaloa" farms are left out of this report.
+    # Due date colors: more than 7 days = red, 4 to 7 days = green.
     #
     # Last Feed Purchase Date = latest Date of a FEED item (Item No. starts
     # with "FEED", Quantity > 0) in the Sales Details sheet for the farm's
     # Customer Code. Due date = days between today and that date.
     # Last Order = every item bought on that latest date (NANAMI -> N,
     # EGO -> E). Farms with no feed purchase are listed with those cells
-    # blank. Same logic as the Running List section. Entirely read-only.
+    # blank. Entirely read-only.
     # =========================================================================
     st.markdown("---")
     st.markdown("#### 🧾 Last Feed Purchased Report — Running List")
+
+    LFP_ZONE_ORDER = ["chilaw", "middle zone", "puttalam"]   # display order
+
+    def _lfp_zone_allowed(zone):
+        _z = str(zone).strip().lower()
+        return _z != "no zone" and "batticaloa" not in _z
+
+    def _lfp_zone_sort_key(zone):
+        _z = str(zone).strip().lower()
+        return (LFP_ZONE_ORDER.index(_z) if _z in LFP_ZONE_ORDER else len(LFP_ZONE_ORDER), _z)
 
     def _lfp_escape(v):
         return str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -2703,14 +2716,20 @@ if _nav == '🧾 Last Feed Purchased Report — Running List':
         if len(_lfp_farms) == 0:
             st.info("No running farms — every farm's ponds are fully harvested.")
         else:
-            # Zone from Customer List.xlsx
-            _lfp_zone_lookup = customer_df[["Customer Name", "Farm Name with Code", "Zone"]].drop_duplicates(
+            # Zone and Area from Customer List.xlsx
+            _lfp_zone_lookup = customer_df[
+                ["Customer Name", "Farm Name with Code", "Zone", "Area"]
+            ].drop_duplicates(
                 subset=["Customer Name", "Farm Name with Code"]
             ).rename(columns={"Customer Name": "Customer"})
             _lfp_farms = _lfp_farms.merge(_lfp_zone_lookup, on=["Customer", "Farm Name with Code"], how="left")
-            _lfp_farms["Zone"] = _lfp_farms["Zone"].fillna("").astype(str).str.strip()
-            _lfp_farms.loc[_lfp_farms["Zone"].str.lower() == "nan", "Zone"] = ""
+            for _col in ["Zone", "Area"]:
+                _lfp_farms[_col] = _lfp_farms[_col].fillna("").astype(str).str.strip()
+                _lfp_farms.loc[_lfp_farms[_col].str.lower() == "nan", _col] = ""
             _lfp_farms["Zone"] = _lfp_farms["Zone"].replace("", "No Zone")
+
+            # Leave out "No Zone" and "Batticaloa".
+            _lfp_farms = _lfp_farms[_lfp_farms["Zone"].apply(_lfp_zone_allowed)].reset_index(drop=True)
 
             # Last FEED purchase per Customer Code (same logic as Running List)
             _lfp_info = {}
@@ -2739,12 +2758,12 @@ if _nav == '🧾 Last Feed Purchased Report — Running List':
                 _code = _lfp_customer_code(r["Customer"], r["Farm Name with Code"]).strip().lower()
                 return _lfp_info.get(_code, ("", "", ""))
 
-            _lfp_vals = _lfp_farms.apply(_lfp_row_info, axis=1)
-            _lfp_farms["_LastDate"] = _lfp_vals.map(lambda t: t[0])
-            _lfp_farms["_Due"] = _lfp_vals.map(lambda t: t[1])
-            _lfp_farms["_Order"] = _lfp_vals.map(lambda t: t[2])
+            _lfp_vals = [_lfp_row_info(r) for _, r in _lfp_farms.iterrows()]
+            _lfp_farms["_LastDate"] = [t[0] for t in _lfp_vals]
+            _lfp_farms["_Due"] = pd.Series([t[1] for t in _lfp_vals], index=_lfp_farms.index, dtype=object)
+            _lfp_farms["_Order"] = [t[2] for t in _lfp_vals]
 
-            _lfp_zones = sorted(_lfp_farms["Zone"].unique().tolist())
+            _lfp_zones = sorted(_lfp_farms["Zone"].unique().tolist(), key=_lfp_zone_sort_key)
             _lfp_sel = st.multiselect(
                 "Select Zone(s)       ", options=_lfp_zones, default=_lfp_zones, key="lfp_zone_filter"
             )
@@ -2752,42 +2771,43 @@ if _nav == '🧾 Last Feed Purchased Report — Running List':
                 st.info("Select at least one zone above to display the report.")
             else:
                 _td = "padding:4px 8px;border:1px solid #333;white-space:nowrap;"
-                _head_cols = ["Customer Name", "Farm Name with Code", "Last Feed Purchase Date", "Due date", "Last Order"]
-                _th_html = "".join(
-                    f"<th style='{_td}font-weight:normal;background:#fff;"
-                    f"text-align:{'center' if i in (2, 3) else 'left'};'>{_lfp_escape(h)}</th>"
-                    for i, h in enumerate(_head_cols)
-                )
+                _head_cols = ["Area", "Customer Name", "Farm Name with Code",
+                              "Last Feed Purchase Date", "Due date", "Last Order"]
+                _head_html = "<tr>" + "".join(
+                    f"<td style='{_td}font-weight:bold;background:#f2f2f2;"
+                    f"text-align:{'center' if h in ('Last Feed Purchase Date', 'Due date') else 'left'};'>"
+                    f"{_lfp_escape(h)}</td>"
+                    for h in _head_cols
+                ) + "</tr>"
                 _title = f"Last Feed Purchased Report - {date.today().strftime('%Y/%m/%d')}"
-                _body_html = (
-                    f"<tr><td colspan='5' style='{_td}background:#FFFF00;font-weight:bold;"
-                    f"text-align:center;'>{_lfp_escape(_title)}</td></tr>"
-                )
+                _body_html = ""
                 _csv_rows = []
                 _shown = 0
-                for _zone in _lfp_sel:
+                for _zone in sorted(_lfp_sel, key=_lfp_zone_sort_key):
                     _zdf = _lfp_farms[_lfp_farms["Zone"] == _zone].copy()
-                    _zdf["_sort"] = _zdf["Customer"].astype(str).str.lower()
-                    _zdf = _zdf.sort_values(by=["_sort", "Farm Name with Code"])
+                    _zdf["_sort_area"] = _zdf["Area"].str.lower()
+                    _zdf["_sort_cust"] = _zdf["Customer"].astype(str).str.lower()
+                    _zdf = _zdf.sort_values(by=["_sort_area", "_sort_cust", "Farm Name with Code"])
+                    # Zone name row first, then the column headings.
                     _body_html += (
-                        f"<tr><td colspan='2' style='{_td}background:#FFFF00;font-weight:bold;"
-                        f"text-align:center;'>{_lfp_escape(_zone.upper())}</td>"
-                        f"<td style='{_td}'></td><td style='{_td}'></td><td style='{_td}'></td></tr>"
+                        f"<tr><td colspan='6' style='{_td}background:#FFFF00;font-weight:bold;"
+                        f"text-align:center;'>{_lfp_escape(_zone.upper())}</td></tr>"
+                        + _head_html
                     )
-                    # Zone name as its own row in the CSV (like the report image).
-                    _csv_rows.append({
-                        "Customer Name": _zone.upper(), "Farm Name with Code": "",
-                        "Last Feed Purchase Date": "", "Due date": "", "Last Order": "",
-                    })
+                    _csv_rows.append([_zone.upper(), "", "", "", "", ""])
+                    _csv_rows.append(_head_cols)
                     for _, _r in _zdf.iterrows():
                         _shown += 1
                         _due = "" if _r["_Due"] == "" else str(int(_r["_Due"]))
-                        # Due date of 7 days or more -> red cell.
+                        # More than 7 days -> red, 4 to 7 days -> green.
                         _due_style = f"{_td}text-align:center;"
-                        if _due != "" and int(_due) >= 7:
+                        if _due != "" and int(_due) > 7:
                             _due_style += "background:#ff0000;color:#fff;font-weight:bold;"
+                        elif _due != "" and 4 <= int(_due) <= 7:
+                            _due_style += "background:#00b050;color:#fff;font-weight:bold;"
                         _body_html += (
                             "<tr>"
+                            f"<td style='{_td}'>{_lfp_escape(_r['Area'])}</td>"
                             f"<td style='{_td}'>{_lfp_escape(_r['Customer'])}</td>"
                             f"<td style='{_td}'>{_lfp_escape(_r['Farm Name with Code'])}</td>"
                             f"<td style='{_td}text-align:center;'>{_lfp_escape(_r['_LastDate'])}</td>"
@@ -2795,21 +2815,21 @@ if _nav == '🧾 Last Feed Purchased Report — Running List':
                             f"<td style='{_td}'>{_lfp_escape(_r['_Order'])}</td>"
                             "</tr>"
                         )
-                        _csv_rows.append({
-                            "Customer Name": _r["Customer"],
-                            "Farm Name with Code": _r["Farm Name with Code"],
-                            "Last Feed Purchase Date": _r["_LastDate"], "Due date": _due,
-                            "Last Order": _r["_Order"],
-                        })
+                        _csv_rows.append([
+                            _r["Area"], _r["Customer"], _r["Farm Name with Code"],
+                            _r["_LastDate"], _due, _r["_Order"],
+                        ])
 
                 _lfp_table_html = (
                     "<div style='overflow-x:auto; width:100%;'>"
                     "<table style='width:100%; border-collapse:collapse; font-size:0.9rem;'>"
-                    f"<thead><tr>{_th_html}</tr></thead><tbody>{_body_html}</tbody></table></div>"
+                    f"<tbody>{_body_html}</tbody></table></div>"
                 )
+                st.markdown(f"**{_title}**")
                 st.markdown(_lfp_table_html, unsafe_allow_html=True)
                 st.caption(
-                    f"{_shown} running farm(s) shown. Due date = days since the Last Feed Purchase Date. "
+                    f"{_shown} running farm(s) shown. Due date = days since the Last Feed Purchase Date "
+                    "(red: more than 7 days, green: 4 to 7 days). "
                     "Blank = no FEED purchase found for that farm's Customer Code."
                 )
 
@@ -2819,6 +2839,7 @@ if _nav == '🧾 Last Feed Purchased Report — Running List':
                     "<style>@page{size:A4 portrait;margin:8mm;}body{font-family:Arial,Helvetica,sans-serif;"
                     "font-size:12px;}@media print{html,body{-webkit-print-color-adjust:exact;"
                     "print-color-adjust:exact;}}</style></head><body>"
+                    f"<h3 style='text-align:center;'>{_lfp_escape(_title)}</h3>"
                     f"{_lfp_table_html}</body></html>"
                 )
                 st.download_button(
@@ -2830,7 +2851,7 @@ if _nav == '🧾 Last Feed Purchased Report — Running List':
                 )
                 st.download_button(
                     "⬇️ Download Last Feed Purchased Report (CSV)",
-                    pd.DataFrame(_csv_rows).to_csv(index=False).encode("utf-8-sig"),
+                    pd.DataFrame(_csv_rows).to_csv(index=False, header=False).encode("utf-8-sig"),
                     file_name=f"last_feed_purchased_report_{date.today().strftime('%Y%m%d')}.csv",
                     mime="text/csv",
                     key="dl_lfp_csv",
