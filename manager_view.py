@@ -4471,144 +4471,206 @@ if len(df_farm_summary) > 0:
 
         _pond_boxes_html = ""
         for _, _prow in _pond_latest.iterrows():
-            _pond_key = _prow.get("Pond Number", "")
+            _pond_no = _escape_html_pond(_prow.get("Pond Number", ""))
+            _box_color = _pond_box_color(_prow)
             _status_box = _pond_status(_prow)
 
-            # (header colour, card background, border colour)
-            _head_bg, _body_bg, _border = {
-                "Full H": ("#04702a", "#eafbea", "#04702a"),
-                "Partial H": ("#8a5a00", "#fff8e1", "#8a5a00"),
-                "Soon to be": ("#55606e", "#f0f1f3", "#55606e"),
-                "Running": ("#033579", "#e6f2ff", "#033579"),
-            }[_status_box]
+            # Latest Notes for this pond (Sheet's last column) — shown ABOVE
+            # the pond box. Empty when the pond has no Notes text.
+            _notes_val = str(_latest_notes_by_pond.get(_prow.get("Pond Number", ""), "")).strip()
+            _notes_html = (
+                "<div style='width:210px;box-sizing:border-box;margin-bottom:4px;padding:4px 6px;"
+                "background:#fffbe6;border:1px solid #e6c200;border-radius:6px;font-size:0.8rem;"
+                "color:#333;text-align:left;line-height:1.3;word-break:break-word;'>"
+                f"{_escape_html_pond(_notes_val)}</div>"
+                if _notes_val and _notes_val.lower() != "nan" else ""
+            )
 
-            _line = "<div style='border-top:2px solid #9db4bd;margin:8px 4px;'></div>"
-            _row = "<div style='text-align:center;'>"
-            _left = "<div style='text-align:left;'>"
+            # Sad-face icon shown in the top-right corner of the box when
+            # this pond's latest saved record has any text in the
+            # "WQ Special Cases" column, plus the same text repeated as a
+            # small label under the box.
+            _wq_special_val = str(_prow.get("WQ Special Cases", "")).strip()
+            _wq_special_icon_html = (
+                "<div style='position:absolute;top:2px;right:4px;font-size:1.3rem;line-height:1;' "
+                "title='WQ Special Case'>🫨</div>"
+                if _wq_special_val else ""
+            )
+            _wq_special_text_html = (
+                f"<div style='font-size:0.85rem;color:#b45309;text-align:center;"
+                f"max-width:190px;margin-top:2px;'>🫨 {_escape_html_pond(_wq_special_val)}</div>"
+                if _wq_special_val else ""
+            )
 
-            # ---- Top section: Full H badge / Soon to be / DOC Today
-            _total_kg = _total_harvest_kg_by_pond.get(_pond_key, 0)
+            # ---- Farm-Overview-style detail lines shown on every card:
+            # Stocking Density, L.V.D (this pond's own saved Date),
+            # Feed/Day, ABW.
+            _density_val = pd.to_numeric(_prow.get("Density", ""), errors="coerce")
+            _density_str = f"{_density_val:,.0f}" if pd.notna(_density_val) else "-"
+            _lvd_str = _escape_html_pond(str(_prow.get("Date", "")).strip() or "-")
+            _feed_day_str = _escape_html_pond(_prow.get("Feed Per Day", "") or "-")
+            _abw_str = _escape_html_pond(_prow.get("ABW", "") or "-")
+            _extra_details_html = (
+                "<div style='font-size:0.85rem;color:#333;text-align:left;width:100%;"
+                "padding:0 8px;margin-top:4px;line-height:1.4;'>"
+                f"<div>Stocking Density - {_density_str}</div>"
+                f"<div>L.V.D - {_lvd_str}</div>"
+                f"<div>Feed/Day - {_feed_day_str} &nbsp;|&nbsp; ABW - {_abw_str}</div>"
+                "</div>"
+            )
+
+            # Issues (from this pond's latest saved record) — shown at the
+            # bottom inside the box as "Disease: <issue>", with the issue
+            # text in red. Stays empty when the latest record has no Issues.
+            _issues_val = str(_prow.get("Issues", "")).strip()
+            _issues_html = (
+                "<div style='margin-top:auto;width:100%;text-align:center;font-size:0.85rem;"
+                "font-weight:bold;border-top:1px dashed #bbb;padding-top:3px;'>"
+                "<span style='color:#333;'></span>"
+                f"<span style='color:red;'>{_escape_html_pond(_issues_val)}</span></div>"
+                if _issues_val and _issues_val.lower() != "nan" else ""
+            )
+
             if _status_box == "Full H":
-                _h_date = (str(_prow.get("Harvest Date 2", "")).strip()
-                           or str(_prow.get("Harvest Date", "")).strip() or "-")
-                _top_html = (
-                    "<div style='text-align:center;'><span style='display:inline-block;background:#0b9413;"
-                    "color:#fff;font-size:2.1rem;font-weight:800;line-height:1.3;padding:0 34px;"
-                    "border-radius:10px;'>Full H</span></div>"
-                    f"{_line}{_row}Harvest Date : {_escape_html_pond(_h_date)}</div>"
+                # Full H ponds: show "Full H" + its Harvest Date, plus the
+                # pond's Total Harvest KG (all harvests summed) instead of
+                # DOC Today.
+                _h_date = str(_prow.get("Harvest Date 2", "")).strip() or str(_prow.get("Harvest Date", "")).strip()
+                _h_date = _escape_html_pond(_h_date or "-")
+                _total_kg_box = _total_harvest_kg_by_pond.get(_prow.get("Pond Number", ""), 0)
+                _total_kg_html = (
+                    f"<div style='font-size:0.75rem;color:#333;'>Total: {_total_kg_box:,.2f} KG</div>"
+                    if _total_kg_box else ""
                 )
-                if _total_kg:
-                    _top_html += f"{_row}Total : <span style='color:#0b8a14;'>{_total_kg:,.2f} KG</span></div>"
+                _box_middle_html = (
+                    "<div style='font-size:1.2rem;font-weight:bold;color:red;'>Full H</div>"
+                    f"<div style='font-size:0.75rem;color:#333;'>Harvest Date - {_h_date}</div>"
+                    f"{_total_kg_html}"
+                )
             elif _status_box == "Soon to be":
-                _top_html = (
-                    "<div style='text-align:center;font-size:1.8rem;font-weight:800;color:#55606e;'>"
-                    "Soon to be</div>"
+                # Soon to be ponds: show "Soon to be" instead of DOC Today,
+                # matching the gray box color already assigned by
+                # _pond_box_color() for this status.
+                _box_middle_html = (
+                    "<div style='font-size:1.1rem;font-weight:bold;color:#555;'>Soon to be</div>"
                 )
             else:
+                # Running / Partial H ponds: keep showing the DOC Today
+                # number, but the label under it now shows the pond's
+                # Started Date (today's date minus DOC Today days) instead
+                # of the literal "DOC Today" text. Partial H ponds
+                # additionally show the pond's Total Harvest KG (all
+                # harvests summed so far) — Running ponds have no harvest
+                # yet, so this stays blank for them.
+                if _status_box == "Partial H":
+                    _total_kg_box = _total_harvest_kg_by_pond.get(_prow.get("Pond Number", ""), 0)
+                    _total_kg_html = (
+                        f"<div style='font-size:0.7rem;color:#333;'>Total: {_total_kg_box:,.2f} KG</div>"
+                        if _total_kg_box else ""
+                    )
+                else:
+                    _total_kg_html = ""
+
                 _doc_today_raw = _prow.get("DOC Today", "")
+                _doc_today_val = _escape_html_pond(_doc_today_raw or "-")
                 try:
                     _started_date = (
                         pd.Timestamp(date.today()) - pd.Timedelta(days=int(float(_doc_today_raw)))
                     ).strftime("%Y-%m-%d")
                 except (TypeError, ValueError):
-                    _started_date = "---"
-                _top_html = (
-                    "<div style='text-align:center;font-size:2.8rem;font-weight:800;color:#e80c0c;"
-                    f"line-height:1.15;'>{_escape_html_pond(_doc_today_raw or '-')}</div>"
-                    f"{_row}Started on {_started_date}</div>"
+                    _started_label = "Started on ---"
+                    _started_date = None
+                if _started_date is not None:
+                    _started_label = f"Started on {_started_date}"
+                _box_middle_html = (
+                    f"<div style='font-size:1.4rem;font-weight:bold;color:red;'>{_doc_today_val}</div>"
+                    f"<div style='font-size:0.7rem;color:#777;'>{_escape_html_pond(_started_label)}</div>"
+                    f"{_total_kg_html}"
                 )
-                if _status_box == "Partial H" and _total_kg:
-                    _top_html += f"{_row}Total : <span style='color:#8a5a00;'>{_total_kg:,.2f} KG</span></div>"
 
-            # ---- Middle section: Harvest Weight / Expecting Harvest + Survival Rate
+            # Expecting Harvest (KG) / Harvest Weight line — same label
+            # switch and "2nd slot wins" rule used by the Farm Overview
+            # Report's printable pond cards further down this page. Uses
+            # the same _parse_pond_harvest_kg() parser as the "Total: X KG"
+            # line above — a plain pd.to_numeric() here would fail on a
+            # combined-harvest value like "3500 (2)" (3500kg split across
+            # 2 ponds) and silently show "-" even though a real number was
+            # saved, which is why Harvest Weight could show "-" while
+            # Total still showed the correct figure.
             if _status_box == "Full H":
-                _kg1 = _parse_pond_harvest_kg(_prow.get("Harvest KG", ""))
-                _kg2 = _parse_pond_harvest_kg(_prow.get("Harvest KG 2", ""))
-                _type2 = str(_prow.get("Harvest Type 2", "")).strip().lower()
-                _weight = _kg2 if ("full" in _type2 and pd.notna(_kg2)) else _kg1
+                _t2_expect = str(_prow.get("Harvest Type 2", "")).strip().lower()
+                _kg2_expect = _parse_pond_harvest_kg(_prow.get("Harvest KG 2", ""))
+                _kg1_expect = _parse_pond_harvest_kg(_prow.get("Harvest KG", ""))
+                _harvest_kg_val = _kg2_expect if ("full" in _t2_expect and pd.notna(_kg2_expect)) else _kg1_expect
                 _expect_label = "Harvest Weight"
-            else:
-                _weight = (float("nan") if _status_box == "Soon to be"
-                           else pd.to_numeric(_prow.get("Expect Harvest (KG)", ""), errors="coerce"))
+                _expect_val = f"{_harvest_kg_val:,.2f} KG" if pd.notna(_harvest_kg_val) else "-"
+            elif _status_box == "Soon to be":
                 _expect_label = "Expecting Harvest"
-            _expect_val = f"{_weight:,.2f} KG" if pd.notna(_weight) else "-"
-
-            _density = pd.to_numeric(_prow.get("Density", ""), errors="coerce")
-            _survival_qty = pd.to_numeric(_prow.get("Survival QTY", ""), errors="coerce")
-            if pd.notna(_density) and _density > 0 and pd.notna(_survival_qty):
-                _survival = f"{(_survival_qty / _density) * 100:,.2f}%"
+                _expect_val = "-"
             else:
-                _survival = "-"
+                _expect_label = "Expecting Harvest"
+                _expect_kg = pd.to_numeric(_prow.get("Expect Harvest (KG)", ""), errors="coerce")
+                _expect_val = f"{_expect_kg:,.2f} KG" if pd.notna(_expect_kg) else "-"
 
-            # ---- Bottom section: pond details
-            _density_str = f"{_density:,.0f}" if pd.notna(_density) else "-"
-            _lvd = _escape_html_pond(str(_prow.get("Date", "")).strip() or "-")
-            _feed = _escape_html_pond(_prow.get("Feed Per Day", "") or "-")
-            _abw = _escape_html_pond(_prow.get("ABW", "") or "-")
-
-            _issues = str(_prow.get("Issues", "")).strip()
-            _issues_html = (
-                f"<div style='text-align:center;color:#d60000;margin-top:6px;'>{_escape_html_pond(_issues)}</div>"
-                if _issues and _issues.lower() != "nan" else ""
+            _expect_html = (
+                "<div style='font-size:0.85rem;color:#333;text-align:center;width:100%;margin-top:4px;"
+                "border-top:1px dashed #bbb;padding-top:3px;'>"
+                f"<b>{_expect_label}:</b> {_escape_html_pond(_expect_val)}</div>"
             )
 
-            # ---- Extras: Notes above, species letter + WQ Special Case below
-            _notes = str(_latest_notes_by_pond.get(_pond_key, "")).strip()
-            _notes_html = (
-                "<div style='width:260px;box-sizing:border-box;margin-bottom:4px;padding:4px 8px;"
-                "background:#fffbe6;border:1px solid #e6c200;border-radius:6px;font-size:0.8rem;"
-                f"color:#333;word-break:break-word;'>{_escape_html_pond(_notes)}</div>"
-                if _notes and _notes.lower() != "nan" else ""
+            # Survival Rate line — Survival QTY as a percentage of this
+            # pond's Density (Survival QTY / Density * 100), placed right
+            # after the Expecting Harvest / Harvest Weight line above.
+            # Blank/zero/non-numeric Density or Survival QTY shows "-"
+            # instead of a divide-by-zero or bogus value.
+            _density_for_survival = pd.to_numeric(_prow.get("Density", ""), errors="coerce")
+            _survival_qty_val = pd.to_numeric(_prow.get("Survival QTY", ""), errors="coerce")
+            if pd.notna(_density_for_survival) and _density_for_survival > 0 and pd.notna(_survival_qty_val):
+                _survival_rate_str = f"{(_survival_qty_val / _density_for_survival) * 100:,.2f}%"
+            else:
+                _survival_rate_str = "-"
+            _survival_rate_html = (
+                "<div style='font-size:0.85rem;color:#333;text-align:center;width:100%;margin-top:2px;'>"
+                f"<b>Survival Rate:</b> {_escape_html_pond(_survival_rate_str)}</div>"
             )
-            _wq = str(_prow.get("WQ Special Cases", "")).strip()
-            _wq_icon = (
-                "<span style='position:absolute;top:6px;right:8px;' title='WQ Special Case'>🫨</span>"
-                if _wq else ""
-            )
-            _wq_text = (
-                f"<div style='font-size:0.85rem;color:#b45309;max-width:250px;text-align:center;'>"
-                f"🫨 {_escape_html_pond(_wq)}</div>"
-                if _wq else ""
-            )
-            _letter = _species_letter(_prow)
-            _letter_html = (
-                f"<div style='font-size:0.8rem;font-weight:bold;color:#444;margin-top:2px;'>{_letter}</div>"
-                if _letter else ""
+
+            _species_label = _species_letter(_prow)
+            _species_html = (
+                f"<div style='font-size:0.75rem;font-weight:bold;color:#444;margin-top:2px;'>{_species_label}</div>"
+                if _species_label else ""
             )
 
             _pond_boxes_html += (
-                "<div style='display:flex;flex-direction:column;align-items:center;margin:8px;'>"
+                "<div style='display:flex;flex-direction:column;align-items:center;margin:6px;'>"
                 f"{_notes_html}"
-                f"<div style='width:260px;box-sizing:border-box;border:3px solid {_border};border-radius:14px;"
-                f"overflow:hidden;background:{_head_bg};display:flex;flex-direction:column;'>"
-                "<div style='position:relative;text-align:center;color:#fff;font-size:1.7rem;"
-                f"font-weight:800;padding:4px 0;'>Pond {_escape_html_pond(_pond_key)}{_wq_icon}</div>"
-                f"<div style='background:{_body_bg};border-radius:12px;margin:0 3px 3px;padding:10px 8px;"
-                "color:#0b2a55;font-size:0.95rem;font-weight:700;line-height:1.6;min-height:250px;'>"
-                f"{_top_html}{_line}"
-                f"{_row}{_expect_label} : {_expect_val}</div>"
-                f"{_row}Survival Rate : {_survival}</div>"
-                f"{_line}"
-                f"{_left}Stocking Density : {_density_str}</div>"
-                f"{_left}L.V.D : {_lvd}</div>"
-                f"{_left}Feed/Day : {_feed} &nbsp;|&nbsp; ABW : {_abw}</div>"
+                f"<div style='position:relative;width:210px;min-height:175px;border:2px solid #333;"
+                "border-radius:6px;display:flex;flex-direction:column;align-items:center;"
+                f"justify-content:flex-start;padding:8px 0;background:{_box_color};'>"
+                f"{_wq_special_icon_html}"
+                f"<div style='font-size:0.8rem;color:#555;'>Pond {_pond_no}</div>"
+                f"{_box_middle_html}"
+                f"{_expect_html}"
+                f"{_survival_rate_html}"
+                f"{_extra_details_html}"
                 f"{_issues_html}"
-                "</div></div>"
-                f"{_letter_html}{_wq_text}"
+                "</div>"
+                f"{_species_html}"
+                f"{_wq_special_text_html}"
                 "</div>"
             )
 
-        _legend_html = "".join(
-            f"<div><span style='display:inline-block;width:14px;height:14px;background:{_c};"
-            f"border-radius:3px;vertical-align:middle;margin-right:6px;'></span>{_n}</div>"
-            for _n, _c in [("Running", "#033579"), ("Partial H", "#8a5a00"),
-                           ("Full H", "#04702a"), ("Soon to be", "#55606e")]
-        )
         st.markdown(
             "<div style='display:flex;gap:18px;justify-content:center;margin-bottom:8px;font-size:0.85rem;'>"
-            f"{_legend_html}</div>",
+            "<div><span style='display:inline-block;width:14px;height:14px;background:#eaf4ff;"
+            "border:1px solid #333;border-radius:3px;vertical-align:middle;margin-right:6px;'></span>Running</div>"
+            "<div><span style='display:inline-block;width:14px;height:14px;background:#fff3cd;"
+            "border:1px solid #333;border-radius:3px;vertical-align:middle;margin-right:6px;'></span>Partial H</div>"
+            "<div><span style='display:inline-block;width:14px;height:14px;background:#d4edda;"
+            "border:1px solid #333;border-radius:3px;vertical-align:middle;margin-right:6px;'></span>Full H</div>"
+            "</div>",
             unsafe_allow_html=True,
         )
+
         st.markdown(
             f"<div style='display:flex;flex-wrap:wrap;justify-content:center;'>{_pond_boxes_html}</div>",
             unsafe_allow_html=True,
