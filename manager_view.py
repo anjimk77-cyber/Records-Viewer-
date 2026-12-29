@@ -1217,71 +1217,68 @@ if _nav == '🏃 Running List — Zone Wise':
                     _zname, int(_tree_df.loc[_tree_zone_mask(_zname), "_RunningPonds"].sum())
                 )
 
-            # ---- Area wise count: one layout per zone (4 zones, 2 x 2) ----
-            # Each area is a small card with its running-farm count in red and
-            # the area name; the cards hang off a connector line (first half of
-            # the areas above the line, the rest below it).
+            # ---- Area wise count: one sheet-style table per zone ----
+            # Yellow zone header, area names, running-farm count per area, and
+            # under each area its "Customer Name - Farm Name" list.
             def _rl_esc(_v):
-                return str(_v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-            def _rl_area_card(_label, _count, _label_on_top):
-                _count_html = (
-                    "<div style='font-size:2rem;font-weight:800;color:#e63946;"
-                    "padding:0.4rem 0.4rem;line-height:1.25;'>" + str(_count) + "</div>"
-                )
-                _edge = "border-bottom" if _label_on_top else "border-top"
-                _label_html = (
-                    "<div style='padding:0.15rem 0.4rem;font-size:0.9rem;word-break:break-word;"
-                    + _edge + ":1px solid currentColor;'>" + _rl_esc(_label) + "</div>"
-                )
-                _inner = (_label_html + _count_html) if _label_on_top else (_count_html + _label_html)
                 return (
-                    "<div style='border:1px solid currentColor;text-align:center;width:100%;'>"
-                    + _inner + "</div>"
+                    str(_v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                    .replace("$", "&#36;")
                 )
 
-            _rl_stub = "<div style='width:3px;height:22px;background:currentColor;margin:0 auto;'></div>"
+            def _rl_cell(_text, _style, _tag="td", _span=1):
+                return f"<{_tag} colspan='{_span}' style='{_style}'>{_text}</{_tag}>"
 
-            def _rl_row(_items, _label_on_top):
-                _cells = ""
-                for _a, _c in _items:
-                    _card = _rl_area_card(_a, _c, _label_on_top)
-                    _body = (_rl_stub + _card) if _label_on_top else (_card + _rl_stub)
-                    _cells += "<div style='flex:0 0 140px;max-width:140px;'>" + _body + "</div>"
-                return "<div style='display:flex;gap:16px;flex-wrap:wrap;'>" + _cells + "</div>"
+            def _rl_zone_html(_zname, _z_df):
+                _areas = sorted(_z_df["Area"].unique().tolist())
+                _farms = []
+                for _a in _areas:
+                    _a_df = _z_df[_z_df["Area"] == _a].sort_values(
+                        by=["Customer Name", "Farm Name with Code"]
+                    )
+                    _farms.append([
+                        f"{_c} - {_f}"
+                        for _c, _f in zip(_a_df["Customer Name"], _a_df["Farm Name with Code"])
+                    ])
 
-            def _rl_zone_html(_zname, _area_counts):
-                _split = (len(_area_counts) + 1) // 2
-                _top, _bottom = _area_counts[:_split], _area_counts[_split:]
-                _line = (
-                    "<div style='border-top:3px solid currentColor;margin:0 70px 0 70px;'></div>"
-                    if _bottom else ""
+                _box = "border:1px solid #000;color:#000;padding:4px 8px;"
+                _grid = "border:1px solid #ddd;color:#000;padding:4px 8px;"
+                _head = _rl_cell(
+                    _rl_esc(_zname.upper()),
+                    _box + "background:#ffff00;font-weight:700;text-align:center;",
+                    "th", len(_areas),
                 )
+                _names = "".join(
+                    _rl_cell(_rl_esc(_a), _box + "text-align:center;") for _a in _areas
+                )
+                _counts = "".join(
+                    _rl_cell(len(_l), _box + "text-align:center;font-size:2rem;height:110px;color:#44546a;")
+                    for _l in _farms
+                )
+                _gap = "".join(_rl_cell("&nbsp;", _grid) for _ in _areas)
+                _list_rows = ""
+                for _i in range(max(len(_l) for _l in _farms)):
+                    _list_rows += "<tr>" + "".join(
+                        _rl_cell(_rl_esc(_l[_i]), _box + "text-align:left;vertical-align:top;")
+                        if _i < len(_l) else _rl_cell("", _grid)
+                        for _l in _farms
+                    ) + "</tr>"
                 return (
-                    "<div style='border:1px solid rgba(128,128,128,0.35);border-radius:10px;"
-                    "padding:0.8rem;margin-bottom:1rem;'>"
-                    "<div style='font-weight:700;font-size:1.05rem;margin-bottom:0.7rem;'>🌍 "
-                    + _rl_esc(_zname) + " <span style='color:#e63946;'>— "
-                    + str(sum(_c for _, _c in _area_counts)) + " running farm(s)</span></div>"
-                    + _rl_row(_top, False) + _line + (_rl_row(_bottom, True) if _bottom else "")
-                    + "</div>"
+                    "<div style='overflow-x:auto;margin-bottom:1.2rem;'>"
+                    "<table style='border-collapse:collapse;table-layout:fixed;background:#fff;"
+                    f"font-size:0.85rem;width:100%;min-width:{len(_areas) * 150}px;margin:0;'>"
+                    "<tr>" + _head + "</tr><tr>" + _names + "</tr><tr>" + _counts + "</tr>"
+                    "<tr>" + _gap + "</tr>" + _list_rows + "</table></div>"
                 )
 
             st.markdown("**📍 Area wise running farm count**")
-            for _rs in range(0, len(_tree_zones), 2):
-                _pair_cols = st.columns(2)
-                for _pcol, _zname in zip(_pair_cols, _tree_zones[_rs:_rs + 2]):
-                    with _pcol:
-                        _z_df = _tree_df[_tree_zone_mask(_zname)]
-                        if len(_z_df) == 0:
-                            st.markdown(f"**🌍 {_zname}** (0 farm(s))")
-                            st.caption("No running farms.")
-                            continue
-                        _area_counts = [
-                            (_a, int((_z_df["Area"] == _a).sum()))
-                            for _a in sorted(_z_df["Area"].unique().tolist())
-                        ]
-                        st.markdown(_rl_zone_html(_zname, _area_counts), unsafe_allow_html=True)
+            for _zname in _tree_zones:
+                _z_df = _tree_df[_tree_zone_mask(_zname)]
+                if len(_z_df) == 0:
+                    st.markdown(f"**🌍 {_zname}** (0 farm(s))")
+                    st.caption("No running farms.")
+                    continue
+                st.markdown(_rl_zone_html(_zname, _z_df), unsafe_allow_html=True)
 
             # ---- Farms of one area (customer names + farm names with code) ----
             _rl_pick_map = {}
