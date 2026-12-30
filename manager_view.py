@@ -4018,7 +4018,7 @@ if _nav == '🗺️ Running Map':
     # farm is "running" while at least one of its ponds is not Full H.
     # Under each area box: its running farms with Due date and Last Order
     # (same rules as the Last Feed Purchased Report).
-    # Middle Zone first, then Chilaw Zone. Read-only.
+    # Puttalam Zone first, then Middle Zone, then Chilaw Zone. Read-only.
     # =========================================================================
     st.markdown("---")
     st.markdown("#### 🗺️ Running Map")
@@ -4176,6 +4176,202 @@ if _nav == '🗺️ Running Map':
     _map_right = ["Mundalama", "Keeriyankalliya"]
     _map_top, _map_bottom = "Mangalaeliya", "Pulichchikulama"
     _map_col = "display:flex;flex-direction:column;gap:18px;min-width:0;"
+
+    # =========================================================================
+    # PUTTALAM ZONE — shown first. Same rules and box style as the other zones.
+    # It borrows _map_zone for the shared box builder and restores it at the end.
+    # =========================================================================
+    _map_zone_keep = _map_zone
+    _map_zone = _map_farms[_map_farms["Zone"].str.lower().str.startswith("puttalam")]
+    _map_zone = _map_zone.assign(_AreaKey=_map_zone["Area"].map(_map_key))
+    _put_total = len(_map_zone)
+
+    _put_left = ["Kalpiti Road"]
+    _put_bottom = ["Karaba", "Pulidivayal", "Virithodai", "Madurankuliya",
+                   "Kanamulla", "Koththanthiew"]
+    _put_right = ["8th Mile Post", "6th Mile Post", "Anakutti", "Sewwanthiew"]
+    _put_far = ["5 th Mile post", "Manathiew"]
+
+    st.markdown(
+        "<div style='overflow-x:auto;'>"
+        "<div style='min-width:1350px;border:2px solid #000;background:#fff;'>"
+        "<div style='display:flex;background:#ffff00;color:#000;font-weight:700;border-bottom:2px solid #000;'>"
+        "<div style='flex:1;text-align:center;padding:4px;'>PUTTALAM ZONE</div>"
+        f"<div style='width:80px;text-align:center;padding:4px;border-left:2px solid #000;'>{_put_total}</div></div>"
+        "<div style='display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px 20px;padding:24px;'>"
+        # Row 1: left area, lagoon, the two right-hand columns
+        f"<div style='{_map_col}justify-content:flex-end;padding-bottom:40px;'>"
+        + "".join(_map_area_html(a) for a in _put_left)
+        + "</div>"
+        "<div style='min-height:460px;background:#bdd7ee;border:1px solid #000;color:#000;display:flex;"
+        "align-items:center;justify-content:center;text-align:center;font-weight:700;font-size:1.6rem;'>"
+        "PUTTALAM LAGOON</div>"
+        f"<div style='{_map_col}justify-content:center;'>"
+        + "".join(_map_area_html(a) for a in _put_right)
+        + f"</div><div style='{_map_col}justify-content:center;'>"
+        + "".join(_map_area_html(a) for a in _put_far)
+        + "</div>"
+        # Row 2: areas below the lagoon
+        f"<div style='{_map_col}grid-column:2;'>"
+        + "".join(_map_area_html(a) for a in _put_bottom)
+        + "</div></div></div></div>",
+        unsafe_allow_html=True,
+    )
+
+    # ---- Puttalam PDF: A4 landscape, continues on a next page when needed ----
+    def _put_build_pdf():
+        from io import BytesIO
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.styles import ParagraphStyle
+        from reportlab.pdfgen import canvas
+        from reportlab.platypus import Paragraph, Table, TableStyle
+
+        page_w, page_h = landscape(A4)
+        margin, bar_h, gap, col_gap = 18, 18, 8, 9
+        inner_w = page_w - 2 * margin
+        col_w = (inner_w - 16 - 3 * col_gap) / 4
+        x_cols = [margin + 8 + i * (col_w + col_gap) for i in range(4)]
+        page_top = page_h - margin - 2 * bar_h - 8
+        room = page_top - margin
+
+        cell = ParagraphStyle("putcell", fontName="Helvetica", fontSize=7, leading=8.4)
+        bold = ParagraphStyle("putbold", parent=cell, fontName="Helvetica-Bold")
+        bar = ParagraphStyle("putbar", parent=bold, fontSize=8.5, leading=10.5)
+        due_white = ParagraphStyle("putdue", parent=bold, alignment=1, textColor=colors.white)
+        due_plain = ParagraphStyle("putdueplain", parent=cell, alignment=1)
+
+        def _para(text, style):
+            return Paragraph(_map_esc(text).replace("&#36;", "$"), style)
+
+        def _area_table(label):
+            adf = _map_zone[_map_zone["_AreaKey"] == _map_key(label)].sort_values(
+                by=["Customer", "Farm Name with Code"]
+            )
+            data = [[_para(label, bar), "", _para(len(adf), bar)]]
+            extra = [("SPAN", (0, 0), (1, 0))]
+            if len(adf) > 0:
+                data.append([_para(h, bold) for h in ("Customer - Farm", "Due", "Last Order")])
+                extra.append(("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#f2f2f2")))
+                for row_no, (cust, farm) in enumerate(
+                    zip(adf["Customer"], adf["Farm Name with Code"]), start=2
+                ):
+                    code = _map_customer_code(cust, farm).strip().lower()
+                    due, order = _map_info.get(code, ("", ""))
+                    due_style = due_plain
+                    if due != "" and due >= 4:
+                        due_style = due_white
+                        fill = "#ff0000" if due > 7 else "#00b050"
+                        extra.append(("BACKGROUND", (1, row_no), (1, row_no), colors.HexColor(fill)))
+                    data.append([_para(f"{cust} - {farm}", cell), _para(due, due_style), _para(order, cell)])
+            table = Table(data, colWidths=[col_w * 0.44, col_w * 0.14, col_w * 0.42],
+                          repeatRows=min(2, len(data)))
+            table.setStyle(TableStyle([
+                ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                ("TOPPADDING", (0, 0), (-1, -1), 1.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ] + extra))
+            return table
+
+        def _height(table):
+            return table.wrap(col_w, 10000)[1]
+
+        pages = {}
+
+        def _place(column, table, page, y):
+            # y is the distance used from the top of the page's map area
+            while table is not None:
+                height, leftover = _height(table), None
+                if height > room - y:
+                    pieces = table.split(col_w, room - y)
+                    if len(pieces) == 2:
+                        table, leftover = pieces
+                        height = _height(table)
+                    elif y > 0:
+                        page, y = page + 1, 0
+                        continue
+                pages.setdefault(page, []).append((column, table, y, height))
+                y += height + gap
+                table = leftover
+                if table is not None:
+                    page, y = page + 1, 0
+            return page, y
+
+        left = [_area_table(a) for a in _put_left]
+        right = [_area_table(a) for a in _put_right]
+        far = [_area_table(a) for a in _put_far]
+        right_h = sum(_height(t) + gap for t in right)
+        lagoon_h = min(max(250, right_h), 340)
+
+        page, y = 0, max(0, lagoon_h - sum(_height(t) + gap for t in left) - 25)
+        for table in left:
+            page, y = _place(0, table, page, y)
+
+        page, y = 0, lagoon_h + gap
+        for name in _put_bottom:
+            page, y = _place(1, _area_table(name), page, y)
+
+        for column, tables in ((2, right), (3, far)):
+            used = sum(_height(t) + gap for t in tables)
+            page, y = 0, max(0, (lagoon_h - used) / 2)
+            for table in tables:
+                page, y = _place(column, table, page, y)
+
+        buf = BytesIO()
+        c = canvas.Canvas(buf, pagesize=(page_w, page_h))
+        c.setTitle("Running Map - Puttalam Zone")
+        for page_no in range(max(pages, default=0) + 1):
+            c.setFillColor(colors.black)
+            c.setFont("Helvetica-Bold", 11)
+            c.drawCentredString(page_w / 2, page_h - margin - 11,
+                                f"Running Map - {date.today().strftime('%Y/%m/%d')}")
+            top = page_h - margin - bar_h
+            c.setFillColor(colors.yellow)
+            c.rect(margin, top - bar_h, inner_w, bar_h, fill=1, stroke=1)
+            c.setFillColor(colors.black)
+            c.line(margin + inner_w - 55, top, margin + inner_w - 55, top - bar_h)
+            c.drawCentredString(page_w / 2, top - 13, "PUTTALAM ZONE")
+            c.drawCentredString(margin + inner_w - 27.5, top - 13, str(_put_total))
+            if page_no == 0:
+                c.setFillColor(colors.HexColor("#bdd7ee"))
+                c.rect(x_cols[1], page_top - lagoon_h, col_w, lagoon_h, fill=1, stroke=1)
+                c.setFillColor(colors.black)
+                c.setFont("Helvetica-Bold", 14)
+                c.drawCentredString(x_cols[1] + col_w / 2, page_top - lagoon_h / 2 - 5, "PUTTALAM LAGOON")
+            for column, table, y, height in pages.get(page_no, []):
+                _height(table)
+                table.drawOn(c, x_cols[column], page_top - y - height)
+            c.showPage()
+        c.save()
+        return buf.getvalue()
+
+    try:
+        _put_pdf = _put_build_pdf()
+    except ImportError:
+        st.warning("PDF download needs the reportlab package. Add reportlab to requirements.txt.")
+    else:
+        st.download_button(
+            "⬇️ Download Puttalam Zone Map (PDF)",
+            _put_pdf,
+            file_name=f"running_map_puttalam_zone_{date.today().strftime('%Y%m%d')}.pdf",
+            mime="application/pdf",
+            key="dl_put_map_pdf",
+        )
+
+    _put_known = {_map_key(a) for a in _put_left + _put_bottom + _put_right + _put_far}
+    _put_other = _map_zone[~_map_zone["_AreaKey"].isin(_put_known)]
+    if len(_put_other) > 0:
+        st.warning(
+            f"Puttalam Zone: {len(_put_other)} running farm(s) are in the total but not on the map, "
+            "because their Area name has no matching box: "
+            + ", ".join(f"{a} ({n})" for a, n in _put_other["Area"].value_counts().items())
+        )
+
+    st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+    _map_zone = _map_zone_keep
 
     st.markdown(
         "<div style='overflow-x:auto;'>"
