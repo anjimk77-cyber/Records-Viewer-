@@ -4198,6 +4198,141 @@ if _nav == '🗺️ Running Map':
         unsafe_allow_html=True,
     )
 
+    # ---- PDF download: the same map, fitted on one A4 landscape page --------
+    def _map_build_pdf():
+        from io import BytesIO
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.styles import ParagraphStyle
+        from reportlab.pdfgen import canvas
+        from reportlab.platypus import Paragraph, Table, TableStyle
+
+        page_w, page_h = landscape(A4)
+        margin, title_h, pad, gap, col_gap = 18, 18, 10, 8, 14
+        inner_w = page_w - 2 * margin
+        col_w = (inner_w - 2 * pad - 2 * col_gap) / 3
+
+        cell = ParagraphStyle("mapcell", fontName="Helvetica", fontSize=7, leading=8.4)
+        bold = ParagraphStyle("mapbold", parent=cell, fontName="Helvetica-Bold")
+        bar = ParagraphStyle("mapbar", parent=bold, fontSize=9, leading=11)
+        due_white = ParagraphStyle("mapdue", parent=bold, alignment=1, textColor=colors.white)
+        due_plain = ParagraphStyle("mapdueplain", parent=cell, alignment=1)
+
+        def _para(text, style):
+            return Paragraph(_map_esc(text).replace("&#36;", "$"), style)
+
+        def _tbl(data, widths, extra):
+            table = Table(data, colWidths=widths)
+            table.setStyle(TableStyle([
+                ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                ("TOPPADDING", (0, 0), (-1, -1), 1.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ] + extra))
+            return table
+
+        def _area_tables(label):
+            adf = _map_zone[_map_zone["_AreaKey"] == _map_key(label)].sort_values(
+                by=["Customer", "Farm Name with Code"]
+            )
+            parts = [_tbl([[_para(label, bar), _para(len(adf), bar)]], [col_w - 36, 36], [])]
+            if len(adf) > 0:
+                data = [[_para(h, bold) for h in ("Customer - Farm", "Due date", "Last Order")]]
+                extra = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f2f2f2"))]
+                for row_no, (cust, farm) in enumerate(
+                    zip(adf["Customer"], adf["Farm Name with Code"]), start=1
+                ):
+                    code = _map_customer_code(cust, farm).strip().lower()
+                    due, order = _map_info.get(code, ("", ""))
+                    due_style = due_plain
+                    if due != "" and due >= 4:
+                        due_style = due_white
+                        fill = "#ff0000" if due > 7 else "#00b050"
+                        extra.append(("BACKGROUND", (1, row_no), (1, row_no), colors.HexColor(fill)))
+                    data.append([_para(f"{cust} - {farm}", cell), _para(due, due_style), _para(order, cell)])
+                parts.append(_tbl(data, [col_w * 0.44, col_w * 0.14, col_w * 0.42], extra))
+            sizes = [t.wrap(col_w, 10000)[1] for t in parts]
+            return list(zip(parts, sizes)), sum(sizes)
+
+        left = [_area_tables(a) for a in _map_left]
+        right = [_area_tables(a) for a in _map_right]
+        top, bottom = _area_tables(_map_top), _area_tables(_map_bottom)
+
+        # Height the map needs; if more than the page, the whole map is scaled.
+        min_lagoon = 110
+        avail_h = page_h - 2 * margin - title_h
+        body_h = max(
+            avail_h - title_h - 2 * pad,
+            sum(h for _, h in left) + gap * (len(left) - 1),
+            sum(h for _, h in right) + gap * (len(right) - 1),
+            top[1] + bottom[1] + min_lagoon + 2 * gap,
+        )
+        map_h = title_h + 2 * pad + body_h
+        scale = min(1.0, (page_h - 2 * margin) / (map_h + title_h))
+
+        buf = BytesIO()
+        c = canvas.Canvas(buf, pagesize=(page_w, page_h))
+        c.setTitle("Running Map - Middle Zone")
+        c.translate((page_w - inner_w * scale) / 2, page_h - margin)
+        c.scale(scale, scale)
+
+        # Report title, yellow zone bar with total, outer border
+        c.setFont("Helvetica-Bold", 11)
+        c.drawCentredString(inner_w / 2, -11, f"Running Map - {date.today().strftime('%Y/%m/%d')}")
+        y_top = -title_h
+        c.setFillColor(colors.yellow)
+        c.rect(0, y_top - title_h, inner_w, title_h, fill=1, stroke=1)
+        c.setFillColor(colors.black)
+        c.line(inner_w - 55, y_top, inner_w - 55, y_top - title_h)
+        c.drawCentredString(inner_w / 2, y_top - 13, "MIDDLE ZONE")
+        c.drawCentredString(inner_w - 27.5, y_top - 13, str(_map_total))
+        c.rect(0, y_top - map_h, inner_w, map_h, fill=0, stroke=1)
+
+        def _draw(area, x, y):
+            for table, height in area[0]:
+                y -= height
+                table.drawOn(c, x, y)
+
+        body_top = y_top - title_h - pad
+        x_left, x_mid, x_right = pad, pad + col_w + col_gap, pad + 2 * (col_w + col_gap)
+
+        for x, areas in ((x_left, left), (x_right, right)):
+            space = (body_h - sum(h for _, h in areas)) / len(areas)
+            y = body_top - space / 2
+            for area in areas:
+                _draw(area, x, y)
+                y -= area[1] + space
+
+        _draw(top, x_mid, body_top)
+        _draw(bottom, x_mid, body_top - body_h + bottom[1])
+        lagoon_h = body_h - top[1] - bottom[1] - 2 * gap
+        lagoon_y = body_top - top[1] - gap - lagoon_h
+        c.setFillColor(colors.HexColor("#9bc2e6"))
+        c.rect(x_mid, lagoon_y, col_w, lagoon_h, fill=1, stroke=1)
+        c.setFillColor(colors.black)
+        c.setFont("Helvetica-Bold", 16)
+        c.drawCentredString(x_mid + col_w / 2, lagoon_y + lagoon_h / 2 - 5, "MUNDEL LAGOON")
+
+        c.showPage()
+        c.save()
+        return buf.getvalue()
+
+    try:
+        _map_pdf = _map_build_pdf()
+    except ImportError:
+        st.warning("PDF download needs the reportlab package. Add reportlab to requirements.txt.")
+    else:
+        st.download_button(
+            "⬇️ Download Running Map (PDF)",
+            _map_pdf,
+            file_name=f"running_map_middle_zone_{date.today().strftime('%Y%m%d')}.pdf",
+            mime="application/pdf",
+            key="dl_map_pdf",
+        )
+
     # Areas in the data that have no box on the map are listed, so that the
     # header total can always be checked against the boxes.
     _map_known = {_map_key(a) for a in _map_left + _map_right + [_map_top, _map_bottom]}
