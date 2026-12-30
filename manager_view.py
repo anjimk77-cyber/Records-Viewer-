@@ -606,6 +606,7 @@ _FEED_SPECIES_CONFIG = {
 _NAV_MAIN = "🏠 Main Page"
 _NAV_SECTIONS = [
     '🏃 Running List — Zone Wise',
+    '🗺️ Running Map',
     '🦐 Species-wise Pond Summary — Zone Wise',
     '📊 Feed Usage vs Density Limit — Zone & Species Wise',
     '🗓️ Last Visit Date Report',
@@ -620,6 +621,7 @@ _NAV_SECTIONS = [
 _NAV_LABELS = {
     _NAV_MAIN: "Main Dashboard",
     '🏃 Running List — Zone Wise': "Running List",
+    '🗺️ Running Map': "Running Map",
     '🦐 Species-wise Pond Summary — Zone Wise': "Species-wise Pond Summary",
     '📊 Feed Usage vs Density Limit — Zone & Species Wise': "Feed Usage vs Density Limit",
     '🗓️ Last Visit Date Report': "Last Visit Date Report",
@@ -636,6 +638,7 @@ _NAV_GROUPS = [
     ("Overview", [_NAV_MAIN]),
     ("Farm Reports", [
         '🏃 Running List — Zone Wise',
+        '🗺️ Running Map',
         '🦐 Species-wise Pond Summary — Zone Wise',
         '🗓️ Last Visit Date Report',
         '⚠️ Risk Assessment of Running Farms',
@@ -4007,6 +4010,126 @@ if _nav == '📆 Event Calendar':
 
     _ec_render()
 
+
+if _nav == '🗺️ Running Map':
+    # =========================================================================
+    # RUNNING MAP — the Running List's area-wise running FARM count, drawn as a
+    # map layout. Same rules as Running List: latest record per pond, and a
+    # farm is "running" while at least one of its ponds is not Full H.
+    # Middle Zone only for now. Read-only.
+    # =========================================================================
+    import base64
+
+    st.markdown("---")
+    st.markdown("#### 🗺️ Running Map")
+
+    @st.cache_data(ttl=120, show_spinner=False)
+    def _map_cached_data():
+        return load_data()
+
+    if st.button("🔄 Refresh data", key="map_refresh_btn"):
+        _map_cached_data.clear()
+
+    with st.spinner("Loading running map..."):
+        _map_df = _map_cached_data()
+
+    _map_required = {"Customer", "Farm Name with Code", "Pond Number", "Date",
+                     "Harvest Type", "Harvest Type 2"}
+    if len(_map_df) == 0 or not _map_required.issubset(_map_df.columns):
+        st.info("No pond records found, so the map cannot be drawn.")
+        st.stop()
+
+    _map_df = _map_df.copy()
+    _map_df["_ParsedDate"] = pd.to_datetime(_map_df["Date"], errors="coerce")
+    _map_ponds = (
+        _map_df.dropna(subset=["_ParsedDate"])
+        .sort_values("_ParsedDate")
+        .groupby(["Customer", "Farm Name with Code", "Pond Number"], as_index=False)
+        .last()
+    )
+    _map_ponds["_IsFull"] = _map_ponds.apply(
+        lambda r: "full" in (str(r.get("Harvest Type 2", "")).strip()
+                             or str(r.get("Harvest Type", "")).strip()).lower(),
+        axis=1,
+    )
+    _map_farms = (
+        _map_ponds.groupby(["Customer", "Farm Name with Code"])
+        .agg(_Ponds=("Pond Number", "nunique"), _Full=("_IsFull", "sum"))
+        .reset_index()
+    )
+    _map_farms = _map_farms[_map_farms["_Full"] < _map_farms["_Ponds"]]
+
+    # Zone and Area come from Customer List.xlsx (first matching row).
+    _map_lookup = customer_df[["Customer Name", "Farm Name with Code", "Zone", "Area"]].drop_duplicates(
+        subset=["Customer Name", "Farm Name with Code"]
+    ).rename(columns={"Customer Name": "Customer"})
+    _map_farms = _map_farms.merge(_map_lookup, on=["Customer", "Farm Name with Code"], how="left")
+    for _mc in ["Zone", "Area"]:
+        _map_farms[_mc] = _map_farms[_mc].fillna("").astype(str).str.strip()
+        _map_farms.loc[_map_farms[_mc].str.lower() == "nan", _mc] = ""
+    _map_farms["Area"] = _map_farms["Area"].replace("", "No Area")
+
+    _map_zone = _map_farms[_map_farms["Zone"].str.lower() == "middle zone"]
+
+    # (label, x, y, name box width, count box width) — positions follow the
+    # given Middle Zone layout.
+    _MAP_BOXES = [
+        ("Mangalaeliya", 386, 63, 253, 106),
+        ("Koththanthiew", 80, 125, 176, 71),
+        ("Mundalama", 795, 219, 205, 68),
+        ("Kattakadu", 80, 250, 176, 71),
+        ("Wattawan", 80, 375, 176, 71),
+        ("Keeriyankalliya", 795, 406, 205, 68),
+        ("Poonapitiya", 80, 500, 176, 71),
+        ("Udappuwa", 80, 625, 176, 71),
+        ("Pulichchikulama", 386, 719, 253, 106),
+    ]
+
+    # Area names are matched ignoring capitals, spaces and punctuation.
+    def _map_key(_name):
+        return "".join(ch for ch in str(_name).lower() if ch.isalnum())
+
+    _map_counts = _map_zone["Area"].map(_map_key).value_counts().to_dict()
+    _map_total = len(_map_zone)
+
+    _svg = [
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1154 783' "
+        "font-family='Calibri, Carlito, Arial, sans-serif' font-size='21' fill='#000'>",
+        "<rect x='1' y='1' width='1152' height='781' fill='#fff' stroke='#000' stroke-width='2'/>",
+        "<rect x='1' y='1' width='1152' height='31' fill='#ffff00' stroke='#000' stroke-width='2'/>",
+        "<line x1='1068' y1='1' x2='1068' y2='32' stroke='#000' stroke-width='2'/>",
+        "<text x='534' y='24' text-anchor='middle' font-weight='700'>MIDDLE ZONE</text>",
+        f"<text x='1111' y='24' text-anchor='middle' font-weight='700'>{_map_total}</text>",
+        "<rect x='386' y='125' width='359' height='563' fill='#9bc2e6' stroke='#000'/>",
+        "<text x='566' y='417' text-anchor='middle' font-weight='700' font-size='31'>MUNDEL LAGOON</text>",
+    ]
+    for _label, _x, _y, _w, _cw in _MAP_BOXES:
+        _count = _map_counts.get(_map_key(_label), 0)
+        _svg.append(
+            f"<rect x='{_x}' y='{_y}' width='{_w}' height='32' fill='#fff' stroke='#000' stroke-width='1.5'/>"
+            f"<rect x='{_x + _w}' y='{_y}' width='{_cw}' height='32' fill='#fff' stroke='#000' stroke-width='1.5'/>"
+            f"<text x='{_x + 5}' y='{_y + 23}'>{_label}</text>"
+            f"<text x='{_x + _w + _cw / 2}' y='{_y + 23}' text-anchor='middle'>{_count}</text>"
+        )
+    _svg.append("</svg>")
+    _map_b64 = base64.b64encode("".join(_svg).encode("utf-8")).decode("ascii")
+    st.markdown(
+        "<div style='overflow-x:auto;'>"
+        f"<img src='data:image/svg+xml;base64,{_map_b64}' alt='Middle Zone running farm map' "
+        "style='width:100%;min-width:700px;max-width:1154px;'></div>",
+        unsafe_allow_html=True,
+    )
+
+    # Areas in the data that have no box on the map are listed, so that the
+    # header total can always be checked against the boxes.
+    _map_known = {_map_key(b[0]) for b in _MAP_BOXES}
+    _map_other = _map_zone[~_map_zone["Area"].map(_map_key).isin(_map_known)]
+    if len(_map_other) > 0:
+        st.warning(
+            f"{len(_map_other)} running farm(s) are in the total but not on the map, "
+            "because their Area name has no matching box: "
+            + ", ".join(f"{a} ({n})" for a, n in _map_other["Area"].value_counts().items())
+        )
 
 if _nav != _NAV_MAIN:
     st.stop()
