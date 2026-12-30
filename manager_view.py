@@ -4018,7 +4018,7 @@ if _nav == '🗺️ Running Map':
     # farm is "running" while at least one of its ponds is not Full H.
     # Under each area box: its running farms with Due date and Last Order
     # (same rules as the Last Feed Purchased Report).
-    # Middle Zone only for now. Read-only.
+    # Middle Zone first, then Chilaw Zone. Read-only.
     # =========================================================================
     st.markdown("---")
     st.markdown("#### 🗺️ Running Map")
@@ -4342,6 +4342,216 @@ if _nav == '🗺️ Running Map':
             f"{len(_map_other)} running farm(s) are in the total but not on the map, "
             "because their Area name has no matching box: "
             + ", ".join(f"{a} ({n})" for a, n in _map_other["Area"].value_counts().items())
+        )
+
+    # =========================================================================
+    # CHILAW ZONE — same rules and box style as Middle Zone, shown after it.
+    # Must stay after the Middle Zone code, because it re-uses _map_zone.
+    # =========================================================================
+    st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+    _map_zone = _map_farms[_map_farms["Zone"].str.lower().str.startswith("chilaw")]
+    _map_zone = _map_zone.assign(_AreaKey=_map_zone["Area"].map(_map_key))
+    _chi_total = len(_map_zone)
+
+    # Rows from top to bottom, following the given layout. "low" boxes sit
+    # between the left and middle columns, under the lagoon.
+    _CHI_ROWS = [
+        {"mid": "Pinkattiya"},
+        {"left": "Muthupanthiya"},
+        {"left": "Naguleliya", "mid": "Bogahawetiya"},
+        {"mid": "Wairankattuwa"},
+        {"mid": "Arachchikattuwa"},
+        {"mid": "Kottage"},
+        {"mid": "Bangadeniya"},
+        {"left": "Wattakkaliya", "mid": "Jayabima"},
+        {"left": "Ambakadawila", "lagoon": True},
+        {"right": "Madampe"},
+        {"low": "Iranawila"},
+        {"low": "Thoduwawa"},
+    ]
+
+    _chi_cells = []
+    for _r, _row in enumerate(_CHI_ROWS, start=1):
+        for _slot, _col in (("left", 1), ("mid", 2), ("right", 3)):
+            if _slot in _row:
+                _chi_cells.append(
+                    f"<div style='grid-row:{_r};grid-column:{_col};min-width:0;'>"
+                    f"{_map_area_html(_row[_slot])}</div>"
+                )
+        if "low" in _row:
+            _chi_cells.append(
+                f"<div style='grid-row:{_r};grid-column:1 / 3;width:calc(50% - 12px);"
+                f"justify-self:center;min-width:0;'>{_map_area_html(_row['low'])}</div>"
+            )
+        if _row.get("lagoon"):
+            _chi_cells.append(
+                f"<div style='grid-row:{_r};grid-column:2;min-height:420px;background:#9bc2e6;"
+                "border:1px solid #000;color:#000;display:flex;align-items:center;"
+                "justify-content:center;text-align:center;font-weight:700;font-size:1.6rem;'>"
+                "CHILAW<br>LAGOON</div>"
+            )
+
+    st.markdown(
+        "<div style='overflow-x:auto;'>"
+        "<div style='min-width:1150px;border:2px solid #000;background:#fff;'>"
+        "<div style='display:flex;background:#ffff00;color:#000;font-weight:700;border-bottom:2px solid #000;'>"
+        "<div style='flex:1;text-align:center;padding:4px;'>CHILAW ZONE</div>"
+        f"<div style='width:80px;text-align:center;padding:4px;border-left:2px solid #000;'>{_chi_total}</div></div>"
+        "<div style='display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 24px;"
+        "align-items:start;padding:24px;'>"
+        + "".join(_chi_cells)
+        + "</div></div></div>",
+        unsafe_allow_html=True,
+    )
+
+    # ---- Chilaw PDF: A4 portrait, continues on a next page when lists are long
+    def _chi_build_pdf():
+        from io import BytesIO
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import ParagraphStyle
+        from reportlab.pdfgen import canvas
+        from reportlab.platypus import Paragraph, Table, TableStyle
+
+        page_w, page_h = A4
+        margin, bar_h, gap, col_gap = 18, 18, 7, 10
+        inner_w = page_w - 2 * margin
+        col_w = (inner_w - 16 - 2 * col_gap) / 3
+        x_cols = {"left": margin + 8}
+        x_cols["mid"] = x_cols["left"] + col_w + col_gap
+        x_cols["right"] = x_cols["mid"] + col_w + col_gap
+        x_cols["low"] = (x_cols["left"] + x_cols["mid"]) / 2
+
+        cell = ParagraphStyle("chicell", fontName="Helvetica", fontSize=7, leading=8.4)
+        bold = ParagraphStyle("chibold", parent=cell, fontName="Helvetica-Bold")
+        bar = ParagraphStyle("chibar", parent=bold, fontSize=8.5, leading=10.5)
+        due_white = ParagraphStyle("chidue", parent=bold, alignment=1, textColor=colors.white)
+        due_plain = ParagraphStyle("chidueplain", parent=cell, alignment=1)
+
+        def _para(text, style):
+            return Paragraph(_map_esc(text).replace("&#36;", "$"), style)
+
+        def _area_table(label):
+            adf = _map_zone[_map_zone["_AreaKey"] == _map_key(label)].sort_values(
+                by=["Customer", "Farm Name with Code"]
+            )
+            data = [[_para(label, bar), "", _para(len(adf), bar)]]
+            extra = [("SPAN", (0, 0), (1, 0))]
+            if len(adf) > 0:
+                data.append([_para(h, bold) for h in ("Customer - Farm", "Due", "Last Order")])
+                extra.append(("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#f2f2f2")))
+                for row_no, (cust, farm) in enumerate(
+                    zip(adf["Customer"], adf["Farm Name with Code"]), start=2
+                ):
+                    code = _map_customer_code(cust, farm).strip().lower()
+                    due, order = _map_info.get(code, ("", ""))
+                    due_style = due_plain
+                    if due != "" and due >= 4:
+                        due_style = due_white
+                        fill = "#ff0000" if due > 7 else "#00b050"
+                        extra.append(("BACKGROUND", (1, row_no), (1, row_no), colors.HexColor(fill)))
+                    data.append([_para(f"{cust} - {farm}", cell), _para(due, due_style), _para(order, cell)])
+            table = Table(data, colWidths=[col_w * 0.44, col_w * 0.14, col_w * 0.42],
+                          repeatRows=min(2, len(data)))
+            table.setStyle(TableStyle([
+                ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                ("TOPPADDING", (0, 0), (-1, -1), 1.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ] + extra))
+            return table
+
+        buf = BytesIO()
+        c = canvas.Canvas(buf, pagesize=A4)
+        c.setTitle("Running Map - Chilaw Zone")
+        page_top = page_h - margin - 2 * bar_h - 8
+        page_room = page_top - margin
+
+        def _new_page():
+            c.setFillColor(colors.black)
+            c.setFont("Helvetica-Bold", 11)
+            c.drawCentredString(page_w / 2, page_h - margin - 11,
+                                f"Running Map - {date.today().strftime('%Y/%m/%d')}")
+            top = page_h - margin - bar_h
+            c.setFillColor(colors.yellow)
+            c.rect(margin, top - bar_h, inner_w, bar_h, fill=1, stroke=1)
+            c.setFillColor(colors.black)
+            c.line(margin + inner_w - 55, top, margin + inner_w - 55, top - bar_h)
+            c.drawCentredString(page_w / 2, top - 13, "CHILAW ZONE")
+            c.drawCentredString(margin + inner_w - 27.5, top - 13, str(_chi_total))
+            return page_top
+
+        y = _new_page()
+        for row in _CHI_ROWS:
+            tables = [(slot, _area_table(row[slot])) for slot in ("left", "mid", "right", "low") if slot in row]
+            heights = [t.wrap(col_w, 10000)[1] for _, t in tables]
+            if row.get("lagoon"):
+                heights.append(150)
+            row_h = max(heights)
+            if row_h > y - margin and y < page_top:
+                c.showPage()
+                y = _new_page()
+
+            if row.get("lagoon"):
+                lag_h = min(row_h, page_room)
+                c.setFillColor(colors.HexColor("#9bc2e6"))
+                c.rect(x_cols["mid"], y - lag_h, col_w, lag_h, fill=1, stroke=1)
+                c.setFillColor(colors.black)
+                c.setFont("Helvetica-Bold", 16)
+                mid_x = x_cols["mid"] + col_w / 2
+                c.drawCentredString(mid_x, y - lag_h / 2 + 4, "CHILAW")
+                c.drawCentredString(mid_x, y - lag_h / 2 - 15, "LAGOON")
+
+            # An area list taller than one page is split and carried over.
+            pending = tables
+            while pending:
+                rest, used = [], 0
+                for slot, table in pending:
+                    height = table.wrap(col_w, 10000)[1]
+                    if height > y - margin:
+                        pieces = table.split(col_w, y - margin)
+                        if len(pieces) == 2:
+                            table, leftover = pieces
+                            rest.append((slot, leftover))
+                            height = table.wrap(col_w, 10000)[1]
+                    table.drawOn(c, x_cols[slot], y - height)
+                    used = max(used, height)
+                if rest:
+                    c.showPage()
+                    y = _new_page()
+                else:
+                    y -= max(used, row_h if row.get("lagoon") else 0) + gap
+                pending = rest
+
+            if not tables:
+                y -= row_h + gap
+
+        c.showPage()
+        c.save()
+        return buf.getvalue()
+
+    try:
+        _chi_pdf = _chi_build_pdf()
+    except ImportError:
+        st.warning("PDF download needs the reportlab package. Add reportlab to requirements.txt.")
+    else:
+        st.download_button(
+            "⬇️ Download Chilaw Zone Map (PDF)",
+            _chi_pdf,
+            file_name=f"running_map_chilaw_zone_{date.today().strftime('%Y%m%d')}.pdf",
+            mime="application/pdf",
+            key="dl_chi_map_pdf",
+        )
+
+    _chi_known = {_map_key(row[k]) for row in _CHI_ROWS for k in ("left", "mid", "right", "low") if k in row}
+    _chi_other = _map_zone[~_map_zone["_AreaKey"].isin(_chi_known)]
+    if len(_chi_other) > 0:
+        st.warning(
+            f"Chilaw Zone: {len(_chi_other)} running farm(s) are in the total but not on the map, "
+            "because their Area name has no matching box: "
+            + ", ".join(f"{a} ({n})" for a, n in _chi_other["Area"].value_counts().items())
         )
 
 if _nav != _NAV_MAIN:
