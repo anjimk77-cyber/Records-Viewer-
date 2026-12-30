@@ -4016,10 +4016,10 @@ if _nav == '🗺️ Running Map':
     # RUNNING MAP — the Running List's area-wise running FARM count, drawn as a
     # map layout. Same rules as Running List: latest record per pond, and a
     # farm is "running" while at least one of its ponds is not Full H.
+    # Under each area box: its running farms with Due date and Last Order
+    # (same rules as the Last Feed Purchased Report).
     # Middle Zone only for now. Read-only.
     # =========================================================================
-    import base64
-
     st.markdown("---")
     st.markdown("#### 🗺️ Running Map")
 
@@ -4027,8 +4027,13 @@ if _nav == '🗺️ Running Map':
     def _map_cached_data():
         return load_data()
 
+    @st.cache_data(ttl=120, show_spinner=False)
+    def _map_cached_sales():
+        return load_sales_data()
+
     if st.button("🔄 Refresh data", key="map_refresh_btn"):
         _map_cached_data.clear()
+        _map_cached_sales.clear()
 
     with st.spinner("Loading running map..."):
         _map_df = _map_cached_data()
@@ -4071,59 +4076,132 @@ if _nav == '🗺️ Running Map':
 
     _map_zone = _map_farms[_map_farms["Zone"].str.lower() == "middle zone"]
 
-    # (label, x, y, name box width, count box width) — positions follow the
-    # given Middle Zone layout.
-    _MAP_BOXES = [
-        ("Mangalaeliya", 386, 63, 253, 106),
-        ("Koththanthiew", 80, 125, 176, 71),
-        ("Mundalama", 795, 219, 205, 68),
-        ("Kattakadu", 80, 250, 176, 71),
-        ("Wattawan", 80, 375, 176, 71),
-        ("Keeriyankalliya", 795, 406, 205, 68),
-        ("Poonapitiya", 80, 500, 176, 71),
-        ("Udappuwa", 80, 625, 176, 71),
-        ("Pulichchikulama", 386, 719, 253, 106),
-    ]
-
     # Area names are matched ignoring capitals, spaces and punctuation.
     def _map_key(_name):
         return "".join(ch for ch in str(_name).lower() if ch.isalnum())
 
-    _map_counts = _map_zone["Area"].map(_map_key).value_counts().to_dict()
+    _map_zone = _map_zone.assign(_AreaKey=_map_zone["Area"].map(_map_key))
     _map_total = len(_map_zone)
 
-    _svg = [
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1154 783' "
-        "font-family='Calibri, Carlito, Arial, sans-serif' font-size='21' fill='#000'>",
-        "<rect x='1' y='1' width='1152' height='781' fill='#fff' stroke='#000' stroke-width='2'/>",
-        "<rect x='1' y='1' width='1152' height='31' fill='#ffff00' stroke='#000' stroke-width='2'/>",
-        "<line x1='1068' y1='1' x2='1068' y2='32' stroke='#000' stroke-width='2'/>",
-        "<text x='534' y='24' text-anchor='middle' font-weight='700'>MIDDLE ZONE</text>",
-        f"<text x='1111' y='24' text-anchor='middle' font-weight='700'>{_map_total}</text>",
-        "<rect x='386' y='125' width='359' height='563' fill='#9bc2e6' stroke='#000'/>",
-        "<text x='566' y='417' text-anchor='middle' font-weight='700' font-size='31'>MUNDEL LAGOON</text>",
-    ]
-    for _label, _x, _y, _w, _cw in _MAP_BOXES:
-        _count = _map_counts.get(_map_key(_label), 0)
-        _svg.append(
-            f"<rect x='{_x}' y='{_y}' width='{_w}' height='32' fill='#fff' stroke='#000' stroke-width='1.5'/>"
-            f"<rect x='{_x + _w}' y='{_y}' width='{_cw}' height='32' fill='#fff' stroke='#000' stroke-width='1.5'/>"
-            f"<text x='{_x + 5}' y='{_y + 23}'>{_label}</text>"
-            f"<text x='{_x + _w + _cw / 2}' y='{_y + 23}' text-anchor='middle'>{_count}</text>"
+    # ---- Last FEED purchase per Customer Code -----------------------------
+    def _map_order_label(desc):
+        _l = re.sub(r"(?i)\bnanami\b", "N", str(desc))
+        return re.sub(r"(?i)\bego\b", "E", _l)
+
+    def _map_customer_code(cust_name, farm_name):
+        _match = customer_df[
+            (customer_df["Customer Name"] == cust_name) & (customer_df["Farm Name with Code"] == farm_name)
+        ]
+        if len(_match) == 0:
+            return ""
+        for _cand in _CUSTOMER_CODE_COLUMN_CANDIDATES:
+            if _cand in customer_df.columns:
+                _val = str(_match.iloc[0].get(_cand, "")).strip()
+                if _val and _val.lower() != "nan":
+                    return _val
+        return ""
+
+    try:
+        _map_sales = _map_cached_sales()
+    except Exception:
+        _map_sales = None
+        st.warning("Sales Details could not be loaded, so Due date and Last Order are blank.")
+
+    _map_info = {}
+    if _map_sales is not None and len(_map_sales) > 0:
+        _ms = _map_sales.copy()
+        _ms["Quantity"] = pd.to_numeric(_ms["Quantity"], errors="coerce").fillna(0)
+        _ms["_ParsedDate"] = pd.to_datetime(_ms["Date"], errors="coerce")
+        _mfeed = _ms[
+            _ms["Item No."].astype(str).str.strip().str.upper().str.startswith("FEED")
+            & (_ms["Quantity"] > 0)
+        ].dropna(subset=["_ParsedDate"])
+        _mfeed = _mfeed.assign(_CodeKey=_mfeed["Customer Code"].astype(str).str.strip().str.lower())
+        _map_today = pd.Timestamp(date.today())
+        for _ck, _g in _mfeed.groupby("_CodeKey"):
+            _ld = _g["_ParsedDate"].max()
+            _same = _g[_g["_ParsedDate"] == _ld]
+            _parts = [f"{_map_order_label(d)} ({q:g})"
+                      for d, q in zip(_same["Item Description"], _same["Quantity"])]
+            _map_info[_ck] = ((_map_today - _ld).days, ", ".join(_parts))
+
+    # ---- Draw the map ------------------------------------------------------
+    def _map_esc(_v):
+        return (str(_v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("$", "&#36;"))
+
+    _map_td = "border:1px solid #000;color:#000;padding:3px 6px;line-height:1.3;"
+
+    def _map_area_html(_label):
+        _adf = _map_zone[_map_zone["_AreaKey"] == _map_key(_label)].sort_values(
+            by=["Customer", "Farm Name with Code"]
         )
-    _svg.append("</svg>")
-    _map_b64 = base64.b64encode("".join(_svg).encode("utf-8")).decode("ascii")
+        # Area bar: name + running farm count
+        _html = (
+            "<table style='width:100%;border-collapse:collapse;margin:0;background:#fff;font-size:0.95rem;'>"
+            f"<tr><td style='{_map_td}font-weight:700;'>{_label}</td>"
+            f"<td style='{_map_td}width:60px;text-align:center;font-weight:700;'>{len(_adf)}</td></tr></table>"
+        )
+        if len(_adf) == 0:
+            return f"<div>{_html}</div>"
+        _rows = (
+            "<tr>" + "".join(
+                f"<td style='{_map_td}background:#f2f2f2;font-weight:700;'>{h}</td>"
+                for h in ["Customer - Farm", "Due date", "Last Order"]
+            ) + "</tr>"
+        )
+        for _cust, _farm in zip(_adf["Customer"], _adf["Farm Name with Code"]):
+            _code = _map_customer_code(_cust, _farm).strip().lower()
+            _due, _order = _map_info.get(_code, ("", ""))
+            _due_style = f"{_map_td}text-align:center;"
+            # Same colors as the report: over 7 days red, 4 to 7 days green.
+            if _due != "" and _due > 7:
+                _due_style += "background:#ff0000;color:#fff;font-weight:700;"
+            elif _due != "" and 4 <= _due <= 7:
+                _due_style += "background:#00b050;color:#fff;font-weight:700;"
+            _rows += (
+                f"<tr><td style='{_map_td}'>{_map_esc(_cust)} - {_map_esc(_farm)}</td>"
+                f"<td style='{_due_style}'>{_due}</td>"
+                f"<td style='{_map_td}'>{_map_esc(_order)}</td></tr>"
+            )
+        return (
+            f"<div>{_html}"
+            "<table style='width:100%;border-collapse:collapse;table-layout:fixed;margin:0;"
+            "background:#fff;font-size:0.75rem;overflow-wrap:anywhere;'>"
+            "<colgroup><col style='width:44%'><col style='width:15%'><col style='width:41%'></colgroup>"
+            f"{_rows}</table></div>"
+        )
+
+    _map_left = ["Koththanthiew", "Kattakadu", "Wattawan", "Poonapitiya", "Udappuwa"]
+    _map_right = ["Mundalama", "Keeriyankalliya"]
+    _map_top, _map_bottom = "Mangalaeliya", "Pulichchikulama"
+    _map_col = "display:flex;flex-direction:column;gap:18px;min-width:0;"
+
     st.markdown(
         "<div style='overflow-x:auto;'>"
-        f"<img src='data:image/svg+xml;base64,{_map_b64}' alt='Middle Zone running farm map' "
-        "style='width:100%;min-width:700px;max-width:1154px;'></div>",
+        "<div style='min-width:1150px;border:2px solid #000;background:#fff;'>"
+        "<div style='display:flex;background:#ffff00;color:#000;font-weight:700;border-bottom:2px solid #000;'>"
+        "<div style='flex:1;text-align:center;padding:4px;'>MIDDLE ZONE</div>"
+        f"<div style='width:80px;text-align:center;padding:4px;border-left:2px solid #000;'>{_map_total}</div></div>"
+        "<div style='display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;padding:24px;'>"
+        f"<div style='{_map_col}justify-content:space-around;'>"
+        + "".join(_map_area_html(a) for a in _map_left)
+        + f"</div><div style='{_map_col}'>"
+        + _map_area_html(_map_top)
+        + "<div style='flex:1;min-height:450px;background:#9bc2e6;border:1px solid #000;color:#000;"
+          "display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.6rem;'>"
+          "MUNDEL LAGOON</div>"
+        + _map_area_html(_map_bottom)
+        + f"</div><div style='{_map_col}justify-content:space-around;'>"
+        + "".join(_map_area_html(a) for a in _map_right)
+        + "</div></div></div></div>",
         unsafe_allow_html=True,
     )
 
     # Areas in the data that have no box on the map are listed, so that the
     # header total can always be checked against the boxes.
-    _map_known = {_map_key(b[0]) for b in _MAP_BOXES}
-    _map_other = _map_zone[~_map_zone["Area"].map(_map_key).isin(_map_known)]
+    _map_known = {_map_key(a) for a in _map_left + _map_right + [_map_top, _map_bottom]}
+    _map_other = _map_zone[~_map_zone["_AreaKey"].isin(_map_known)]
     if len(_map_other) > 0:
         st.warning(
             f"{len(_map_other)} running farm(s) are in the total but not on the map, "
